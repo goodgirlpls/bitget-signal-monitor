@@ -8,19 +8,21 @@ from risk import (
 
 
 # =========================
-# ORB V3.2 SETTINGS
+# ORB V3.3 SETTINGS
 # =========================
 
-VERSION = "3.2"
+VERSION = "3.3"
 
 CANDLE_MS = 60000
 
-RETEST_TOLERANCE = 0.0005
-MAX_RETEST_BARS = 15
+RETEST_TOLERANCE = 0.001
+STOP_BUFFER = 0.0005
+
+MAX_RETEST_BARS = 20
 MAX_FALSE_BREAKOUTS = 3
 
-MIN_BODY_RATIO = 0.5
-MIN_CLOSE_STRENGTH = 0.65
+MIN_BODY_RATIO = 0.35
+MIN_CLOSE_STRENGTH = 0.60
 
 
 # =========================
@@ -136,8 +138,7 @@ def price_action(candle, direction):
 
         return (
             close > open_price
-            and close_strength
-            >= MIN_CLOSE_STRENGTH
+            and close_strength >= MIN_CLOSE_STRENGTH
             and (strong_body or rejection)
         )
 
@@ -162,8 +163,7 @@ def price_action(candle, direction):
 
         return (
             close < open_price
-            and close_strength
-            >= MIN_CLOSE_STRENGTH
+            and close_strength >= MIN_CLOSE_STRENGTH
             and (strong_body or rejection)
         )
 
@@ -187,10 +187,33 @@ def detect_setup(candles, orb_high, orb_low):
     structure_stop = None
 
     previous_close = None
+    recent_signal = None
 
     for i, candle in enumerate(candles):
 
         close = candle["close"]
+
+        # Revalidate a recent confirmation.
+        if recent_signal is not None:
+
+            signal_direction = recent_signal["direction"]
+
+            if signal_direction == "LONG":
+
+                invalid_signal = (
+                    close <= orb_high
+                    or candle["low"] <= recent_signal["stop"]
+                )
+
+            else:
+
+                invalid_signal = (
+                    close >= orb_low
+                    or candle["high"] >= recent_signal["stop"]
+                )
+
+            if invalid_signal:
+                recent_signal = None
 
         if direction is not None:
 
@@ -336,15 +359,25 @@ def detect_setup(candles, orb_high, orb_low):
 
         if confirmed:
 
+            stop_buffer = boundary * STOP_BUFFER
+
             stop = (
-                structure_stop - tolerance
+                structure_stop - stop_buffer
                 if direction == "LONG"
-                else structure_stop + tolerance
+                else structure_stop + stop_buffer
             )
 
-            if i == len(candles) - 1:
+            valid_stop = (
+                direction == "LONG"
+                and 0 < stop < close
+            ) or (
+                direction == "SHORT"
+                and stop > close
+            )
 
-                return {
+            if valid_stop and i >= len(candles) - 2:
+
+                recent_signal = {
                     "status": "CONFIRMED",
                     "direction": direction,
                     "entry": close,
@@ -358,13 +391,16 @@ def detect_setup(candles, orb_high, orb_low):
                     "false_breakouts": false_breakouts
                 }
 
-            # Historical signals are not traded.
             direction = None
             breakout_index = None
             retest_seen = False
             structure_stop = None
 
         previous_close = close
+
+    if recent_signal is not None:
+
+        return recent_signal
 
     return {
         "status": (
