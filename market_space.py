@@ -1,9 +1,11 @@
+
 import math
 
 from risk import (
     MIN_RR,
     ORB_MIN_RR,
     calculate_rr,
+    calculate_target,
     risk_per_unit,
     profit_per_unit
 )
@@ -100,22 +102,198 @@ def find_structure_levels(candles):
 
 
 # =========================
-# MARKET OPPORTUNITY
+# ORB V3.2 MARKET SPACE
 # =========================
 
-def evaluate_market_space(signal, candles):
+def evaluate_orb_space(signal, candles):
 
     entry = float(signal["entry"])
     stop = float(signal["stop"])
 
     direction = signal["direction"]
-    strategy = signal["strategy"]
 
-    required_rr = (
+    if direction not in ("LONG", "SHORT"):
+        raise ValueError("Invalid ORB direction")
+
+    if not all(
+        math.isfinite(v) and v > 0
+        for v in (entry, stop)
+    ):
+        raise ValueError("Invalid ORB prices")
+
+    if direction == "LONG" and stop >= entry:
+        raise ValueError("Invalid LONG stop")
+
+    if direction == "SHORT" and stop <= entry:
+        raise ValueError("Invalid SHORT stop")
+
+    if len(candles) < 30:
+        return {
+            "approved": False,
+            "reason": "INSUFFICIENT MARKET DATA"
+        }
+
+    if "pdh" not in signal or "pdl" not in signal:
+        return {
+            "approved": False,
+            "reason": "MISSING PDH OR PDL"
+        }
+
+    pdh = float(signal["pdh"])
+    pdl = float(signal["pdl"])
+
+    if not (
+        math.isfinite(pdh)
+        and math.isfinite(pdl)
+        and pdh > pdl > 0
+    ):
+        return {
+            "approved": False,
+            "reason": "INVALID PDH OR PDL"
+        }
+
+    atr = calculate_atr(candles)
+    buffer = atr * ATR_BUFFER
+
+    levels = find_structure_levels(candles)
+
+    fixed_target = calculate_target(
+        entry,
+        stop,
+        direction,
         ORB_MIN_RR
-        if strategy == "D"
-        else MIN_RR
     )
+
+    target = fixed_target
+    target_type = "FIXED NET 2R"
+    obstacle = fixed_target
+    obstacle_type = "REFERENCE TARGET"
+
+    if direction == "LONG":
+
+        obstacles = [
+            level
+            for level in levels["resistance"]
+            if level > entry
+        ]
+
+        if pdh > entry:
+
+            target = pdh - buffer
+            target_type = "PDH"
+            obstacle = pdh
+            obstacle_type = "PDH"
+
+            obstacles.append(pdh)
+
+        if obstacles:
+
+            nearest = min(obstacles)
+            safe_target = nearest - buffer
+
+            if safe_target < target:
+
+                target = safe_target
+                target_type = "STRUCTURE LIMITED"
+                obstacle = nearest
+                obstacle_type = "RESISTANCE"
+
+        if target <= entry:
+
+            return {
+                "approved": False,
+                "reason": "ORB RESISTANCE TOO CLOSE"
+            }
+
+    else:
+
+        obstacles = [
+            level
+            for level in levels["support"]
+            if level < entry
+        ]
+
+        if pdl < entry:
+
+            target = pdl + buffer
+            target_type = "PDL"
+            obstacle = pdl
+            obstacle_type = "PDL"
+
+            obstacles.append(pdl)
+
+        if obstacles:
+
+            nearest = max(obstacles)
+            safe_target = nearest + buffer
+
+            if safe_target > target:
+
+                target = safe_target
+                target_type = "STRUCTURE LIMITED"
+                obstacle = nearest
+                obstacle_type = "SUPPORT"
+
+        if not 0 < target < entry:
+
+            return {
+                "approved": False,
+                "reason": "ORB SUPPORT TOO CLOSE"
+            }
+
+    market_rr = calculate_rr(
+        entry,
+        stop,
+        target,
+        direction
+    )
+
+    approved = (
+        market_rr + 1e-9 >= ORB_MIN_RR
+    )
+
+    return {
+        "approved": approved,
+        "reason": (
+            "ORB MARKET SPACE APPROVED"
+            if approved
+            else "ORB INSUFFICIENT NET RR"
+        ),
+        "market_target": target,
+        "market_rr": market_rr,
+        "required_rr": ORB_MIN_RR,
+        "obstacle": obstacle,
+        "obstacle_type": obstacle_type,
+        "target_type": target_type,
+        "pdh": pdh,
+        "pdl": pdl,
+        "fixed_target": fixed_target,
+        "atr": atr,
+        "atr_buffer": buffer,
+        "unit_risk": risk_per_unit(entry, stop),
+        "unit_profit": profit_per_unit(
+            entry, target
+        )
+    }
+
+
+# =========================
+# ORIGINAL A/B/C MARKET SPACE
+# =========================
+
+def evaluate_market_space(signal, candles):
+
+    if signal["strategy"] == "D":
+        return evaluate_orb_space(
+            signal,
+            candles
+        )
+
+    entry = float(signal["entry"])
+    stop = float(signal["stop"])
+
+    direction = signal["direction"]
+    required_rr = MIN_RR
 
     if direction not in ("LONG", "SHORT"):
         raise ValueError("Invalid direction")
@@ -259,6 +437,19 @@ def apply_market_filter(signal, candles):
     updated["market_rr"] = result["market_rr"]
     updated["market_obstacle"] = result["obstacle"]
     updated["market_atr"] = result["atr"]
+
+    if signal["strategy"] == "D":
+
+        updated["target_type"] = result["target_type"]
+        updated["obstacle_type"] = result["obstacle_type"]
+
+        updated["orb_selected_target"] = (
+            result["market_target"]
+        )
+
+        updated["orb_selected_rr"] = (
+            result["market_rr"]
+        )
 
     print("DECISION: MARKET SPACE APPROVED")
 
