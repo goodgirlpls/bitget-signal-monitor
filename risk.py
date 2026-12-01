@@ -1,3 +1,4 @@
+
 import math
 
 
@@ -10,7 +11,20 @@ EXIT_FEE = 0.0006
 SLIPPAGE = 0.0005
 
 MIN_RR = 2.0
-ORB_MIN_RR = 2.0
+
+
+# =========================
+# ORB V3.3 RISK SETTINGS
+# =========================
+
+ORB_MIN_RR = 1.5
+
+ORB_BREAKEVEN_R = 1.5
+
+ORB_TP1_R = 2.0
+ORB_TP1_RATIO = 0.5
+
+ORB_TRAIL_START_R = 3.0
 
 
 # =========================
@@ -200,6 +214,9 @@ def build_risk_plan(
     required_rr
 ):
 
+    entry = positive_number(entry)
+    stop = positive_number(stop)
+
     target = calculate_target(
         entry,
         stop,
@@ -268,7 +285,19 @@ def self_test():
         ("LONG", 1700, 1690, 2.0),
         ("SHORT", 1700, 1710, 2.0),
         ("LONG", 72, 71.5, 1.8),
-        ("SHORT", 72, 72.5, 2.0)
+        ("SHORT", 72, 72.5, 2.0),
+
+        ("LONG", 60000, 59800, ORB_MIN_RR),
+        ("SHORT", 60000, 60200, ORB_MIN_RR),
+
+        ("LONG", 1700, 1690, ORB_BREAKEVEN_R),
+        ("SHORT", 1700, 1710, ORB_BREAKEVEN_R),
+
+        ("LONG", 72, 71.5, ORB_TP1_R),
+        ("SHORT", 72, 72.5, ORB_TP1_R),
+
+        ("LONG", 60000, 59800, ORB_TRAIL_START_R),
+        ("SHORT", 60000, 60200, ORB_TRAIL_START_R)
     ]
 
     for direction, entry, stop, rr in test_cases:
@@ -303,6 +332,14 @@ def self_test():
             "RR:", round(plan["net_rr"], 6),
             "PASS"
         )
+
+    assert 0 < ORB_TP1_RATIO < 1
+
+    assert (
+        0 < ORB_BREAKEVEN_R
+        <= ORB_TP1_R
+        <= ORB_TRAIL_START_R
+    )
 
     print("ALL RISK TESTS PASSED")
 
