@@ -959,6 +959,124 @@ def orb_session():
 
 
 
+# =========================
+# PREVIOUS NY SESSION LEVELS
+# =========================
+
+def get_previous_ny_levels(symbol, session):
+
+    previous_day = (
+        session["open"] - timedelta(days=1)
+    )
+
+    while previous_day.weekday() >= 5:
+        previous_day -= timedelta(days=1)
+
+    previous_open = previous_day.replace(
+        hour=9,
+        minute=30,
+        second=0,
+        microsecond=0
+    )
+
+    previous_close = previous_day.replace(
+        hour=16,
+        minute=0,
+        second=0,
+        microsecond=0
+    )
+
+    start_ms = int(
+        previous_open.timestamp() * 1000
+    )
+
+    end_ms = int(
+        previous_close.timestamp() * 1000
+    )
+
+    params = {
+        "symbol": symbol,
+        "productType": "USDT-FUTURES",
+        "granularity": "15m",
+        "startTime": str(start_ms),
+        "endTime": str(end_ms),
+        "limit": "100"
+    }
+
+    url = BASE_URL + "?" + urllib.parse.urlencode(
+        params
+    )
+
+    request = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "BitgetSignalMonitor/3.2"
+        }
+    )
+
+    with urllib.request.urlopen(
+        request, timeout=20
+    ) as response:
+
+        result = json.load(response)
+
+    if result.get("code") != "00000":
+        raise RuntimeError(
+            "Previous session API error"
+        )
+
+    candles = []
+
+    for row in result.get("data") or []:
+
+        candle = {
+            "time": int(row[0]),
+            "open": float(row[1]),
+            "high": float(row[2]),
+            "low": float(row[3]),
+            "close": float(row[4]),
+            "volume": float(row[5])
+        }
+
+        if not all(
+            math.isfinite(v)
+            for k, v in candle.items()
+            if k != "time"
+        ):
+            raise RuntimeError(
+                "Invalid previous session data"
+            )
+
+        if not (
+            0 < candle["low"]
+            <= candle["open"]
+            <= candle["high"]
+            and candle["low"]
+            <= candle["close"]
+            <= candle["high"]
+            and candle["volume"] >= 0
+        ):
+            raise RuntimeError(
+                "Invalid previous session OHLCV"
+            )
+
+        candles.append(candle)
+
+    levels = previous_session_levels(
+        candles=candles,
+        session_start_ms=start_ms,
+        session_end_ms=end_ms,
+        interval_ms=900000
+    )
+
+    print("PREVIOUS NY SESSION:", previous_open.date())
+    print("PDH:", levels["pdh"])
+    print("PDL:", levels["pdl"])
+
+    return levels
+
+
+
 def analyze_orb(symbol):
 
     session = orb_session()
@@ -1070,7 +1188,17 @@ def analyze_orb(symbol):
         if average_volume > 0 else 0
     )
 
+    
     direction = setup["direction"]
+
+    levels = get_previous_ny_levels(
+        symbol,
+        session
+    )
+
+    pdh = levels["pdh"]
+    pdl = levels["pdl"]
+
 
     reason = (
         "ORB向上突破回踩及价格行为确认"
@@ -1099,8 +1227,13 @@ def analyze_orb(symbol):
         "candle_time": candle_time,
         "timeframe": "1m",
         "max_age_ms": 60000,
+        
         "orb_high": orb_high,
         "orb_low": orb_low,
+        "pdh": pdh,
+        "pdl": pdl,
+
+        
         "breakout_time": setup["breakout_time"],
         "false_breakouts": setup["false_breakouts"],
         "signal_id": (
