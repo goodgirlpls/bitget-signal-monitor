@@ -470,6 +470,123 @@ def place_full_take_profit(
 
 
 
+# =========================
+# V3.2 TIME EXIT EXECUTION
+# =========================
+
+def close_position_market(
+    symbol,
+    direction,
+    expected_size
+):
+
+    if symbol not in SYMBOLS:
+        raise RuntimeError("Invalid close symbol")
+
+    if direction not in ("LONG", "SHORT"):
+        raise RuntimeError("Invalid close direction")
+
+    expected_size = positive_number(expected_size)
+
+    hold_side = (
+        "long" if direction == "LONG"
+        else "short"
+    )
+
+    account = get_symbol_account(symbol)
+
+    if account.get("posMode") != "hedge_mode":
+        raise RuntimeError("Unexpected position mode")
+
+    positions = [
+        p for p in get_live_positions(symbol)
+        if p.get("holdSide") == hold_side
+    ]
+
+    if not positions:
+        print("POSITION ALREADY CLOSED")
+        return {"already_closed": True}
+
+    if len(positions) != 1:
+        raise RuntimeError("Ambiguous live position")
+
+    actual_size = positive_number(
+        positions[0]["total"]
+    )
+
+    if not math.isclose(
+        actual_size,
+        expected_size,
+        rel_tol=0,
+        abs_tol=1e-8
+    ):
+        raise RuntimeError(
+            "Position size changed before close"
+        )
+
+    body = {
+        "symbol": symbol,
+        "productType": PRODUCT_TYPE,
+        "holdSide": hold_side
+    }
+
+    print("===== TIME EXIT =====")
+    print("SYMBOL:", symbol)
+    print("DIRECTION:", direction)
+    print("SIZE:", actual_size)
+
+    result = demo_post(
+        "/api/v2/mix/order/close-positions",
+        body
+    )
+
+    if not isinstance(result, dict):
+        raise RuntimeError("Invalid close response")
+
+    failures = result.get("failureList")
+    successes = result.get("successList")
+
+    if not isinstance(failures, list):
+        raise RuntimeError("Invalid close failure list")
+
+    if failures:
+        raise RuntimeError("Market close failed")
+
+    if not isinstance(successes, list):
+        raise RuntimeError("Invalid close success list")
+
+    if not successes:
+        raise RuntimeError("Close order not confirmed")
+
+    for item in successes:
+
+        if item.get("symbol") != symbol:
+            raise RuntimeError("Close symbol mismatch")
+
+        if not item.get("orderId"):
+            raise RuntimeError("Missing close order ID")
+
+    print("MARKET CLOSE ORDER ACCEPTED")
+
+    for attempt in range(5):
+
+        remaining = [
+            p for p in get_live_positions(symbol)
+            if p.get("holdSide") == hold_side
+        ]
+
+        if not remaining:
+            print("POSITION CLOSED VERIFIED")
+            return result
+
+        time.sleep(2)
+
+    raise RuntimeError(
+        "Position closure not confirmed"
+    )
+
+
+
 def modify_stop_loss(
     symbol,
     direction,
