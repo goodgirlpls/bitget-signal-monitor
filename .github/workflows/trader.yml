@@ -28,7 +28,7 @@ concurrency:
 jobs:
   trader:
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 110
 
     steps:
       - name: Checkout
@@ -58,6 +58,7 @@ jobs:
           from zoneinfo import ZoneInfo
 
           ny = ZoneInfo("America/New_York")
+          berlin = ZoneInfo("Europe/Berlin")
 
           def run_trader():
               subprocess.run(
@@ -102,10 +103,15 @@ jobs:
 
               return (
                   now.weekday() < 5
-                  and 570 <= minutes < 630
+                  and 570 <= minutes < 660
               )
 
           mode = os.environ.get("TRADER_MODE")
+
+          print("===== TRADER SCHEDULER V3.2 =====")
+          print("TRADER MODE:", mode)
+          print("NEW YORK:", datetime.now(ny).isoformat())
+          print("GERMANY:", datetime.now(berlin).isoformat())
 
           if mode == "state_test":
               test_state()
@@ -114,10 +120,18 @@ jobs:
               run_trader()
 
           elif in_orb_session():
-              print("ORB SESSION ACTIVE")
+              print("===== ORB SESSION ACTIVE =====")
+              print("ORB WINDOW: 09:30 - 11:00 ET")
+              print("SCAN INTERVAL: 60 SECONDS")
+
+              scan_count = 0
 
               while in_orb_session():
-                  started = time.time()
+                  started = time.monotonic()
+                  scan_count += 1
+
+                  print("")
+                  print(f"===== ORB SCAN #{scan_count} =====")
 
                   print(
                       "NEW YORK:",
@@ -126,19 +140,40 @@ jobs:
 
                   print(
                       "GERMANY:",
-                      datetime.now(
-                          ZoneInfo("Europe/Berlin")
-                      ).isoformat()
+                      datetime.now(berlin).isoformat()
                   )
 
                   run_trader()
 
-                  elapsed = time.time() - started
+                  elapsed = time.monotonic() - started
 
-                  time.sleep(max(1, 60 - elapsed))
+                  print(
+                      f"SCAN DURATION: {elapsed:.2f}s",
+                      flush=True
+                  )
 
-              print("ORB SESSION FINISHED")
+                  if elapsed >= 60:
+                      print(
+                          "WARNING: Scan exceeded 60 seconds",
+                          flush=True
+                      )
+
+                  if not in_orb_session():
+                      break
+
+                  sleep_seconds = max(1, 60 - elapsed)
+
+                  print(
+                      f"NEXT SCAN IN: {sleep_seconds:.2f}s",
+                      flush=True
+                  )
+
+                  time.sleep(sleep_seconds)
+
+              print("===== ORB SESSION FINISHED =====")
+              print("TOTAL ORB SCANS:", scan_count)
 
           else:
+              print("NORMAL TRADING SESSION")
               run_trader()
           PY
