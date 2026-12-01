@@ -4,6 +4,7 @@ import math
 from risk import (
     MIN_RR,
     ORB_MIN_RR,
+    ORB_TP1_R,
     calculate_rr,
     calculate_target,
     risk_per_unit,
@@ -102,7 +103,8 @@ def find_structure_levels(candles):
 
 
 # =========================
-# ORB V3.2 MARKET SPACE
+# ORB V3.3 MARKET SPACE
+# ADVISORY MODE
 # =========================
 
 def evaluate_orb_space(signal, candles):
@@ -127,152 +129,230 @@ def evaluate_orb_space(signal, candles):
     if direction == "SHORT" and stop <= entry:
         raise ValueError("Invalid SHORT stop")
 
-    if len(candles) < 30:
-        return {
-            "approved": False,
-            "reason": "INSUFFICIENT MARKET DATA"
-        }
-
-    if "pdh" not in signal or "pdl" not in signal:
-        return {
-            "approved": False,
-            "reason": "MISSING PDH OR PDL"
-        }
-
-    pdh = float(signal["pdh"])
-    pdl = float(signal["pdl"])
-
-    if not (
-        math.isfinite(pdh)
-        and math.isfinite(pdl)
-        and pdh > pdl > 0
-    ):
-        return {
-            "approved": False,
-            "reason": "INVALID PDH OR PDL"
-        }
-
-    atr = calculate_atr(candles)
-    buffer = atr * ATR_BUFFER
-
-    levels = find_structure_levels(candles)
-
-    fixed_target = calculate_target(
+    # Minimum theoretical reward reference.
+    minimum_target = calculate_target(
         entry,
         stop,
         direction,
         ORB_MIN_RR
     )
 
-    target = fixed_target
-    target_type = "FIXED NET 2R"
-    obstacle = fixed_target
-    obstacle_type = "REFERENCE TARGET"
+    # First partial take-profit target.
+    tp1_target = calculate_target(
+        entry,
+        stop,
+        direction,
+        ORB_TP1_R
+    )
 
+    atr = 0.0
+    buffer = 0.0
+
+    levels = {
+        "resistance": [],
+        "support": []
+    }
+
+    warnings = []
+
+    if len(candles) >= ATR_PERIOD + 1:
+
+        try:
+
+            atr = calculate_atr(candles)
+            buffer = atr * ATR_BUFFER
+
+            levels = find_structure_levels(candles)
+
+        except (ValueError, KeyError, TypeError):
+
+            warnings.append(
+                "MARKET STRUCTURE UNAVAILABLE"
+            )
+
+    else:
+
+        warnings.append(
+            "INSUFFICIENT MARKET DATA"
+        )
+
+    # Previous session levels are advisory.
+    pdh = None
+    pdl = None
+
+    try:
+
+        raw_pdh = float(signal.get("pdh"))
+        raw_pdl = float(signal.get("pdl"))
+
+        if (
+            math.isfinite(raw_pdh)
+            and math.isfinite(raw_pdl)
+            and raw_pdh > raw_pdl > 0
+        ):
+
+            pdh = raw_pdh
+            pdl = raw_pdl
+
+        else:
+
+            warnings.append(
+                "INVALID PDH OR PDL"
+            )
+
+    except (ValueError, TypeError):
+
+        warnings.append(
+            "PDH OR PDL UNAVAILABLE"
+        )
+
+    obstacle = None
+    obstacle_type = "NONE"
+
+    reference_target = None
+    reference_rr = None
+
+    # Find nearest market obstacle.
     if direction == "LONG":
 
         obstacles = [
-            level
+            (level, "RESISTANCE")
             for level in levels["resistance"]
             if level > entry
         ]
 
-        if pdh > entry:
-
-            target = pdh - buffer
-            target_type = "PDH"
-            obstacle = pdh
-            obstacle_type = "PDH"
-
-            obstacles.append(pdh)
+        if pdh is not None and pdh > entry:
+            obstacles.append((pdh, "PDH"))
 
         if obstacles:
 
-            nearest = min(obstacles)
-            safe_target = nearest - buffer
+            obstacle, obstacle_type = min(
+                obstacles,
+                key=lambda item: item[0]
+            )
 
-            if safe_target < target:
+            candidate = obstacle - buffer
 
-                target = safe_target
-                target_type = "STRUCTURE LIMITED"
-                obstacle = nearest
-                obstacle_type = "RESISTANCE"
+            if candidate > entry:
+                reference_target = candidate
 
-        if target <= entry:
-
-            return {
-                "approved": False,
-                "reason": "ORB RESISTANCE TOO CLOSE"
-            }
+            else:
+                warnings.append(
+                    "RESISTANCE TOO CLOSE"
+                )
 
     else:
 
         obstacles = [
-            level
+            (level, "SUPPORT")
             for level in levels["support"]
-            if level < entry
+            if 0 < level < entry
         ]
 
-        if pdl < entry:
-
-            target = pdl + buffer
-            target_type = "PDL"
-            obstacle = pdl
-            obstacle_type = "PDL"
-
-            obstacles.append(pdl)
+        if pdl is not None and pdl < entry:
+            obstacles.append((pdl, "PDL"))
 
         if obstacles:
 
-            nearest = max(obstacles)
-            safe_target = nearest + buffer
+            obstacle, obstacle_type = max(
+                obstacles,
+                key=lambda item: item[0]
+            )
 
-            if safe_target > target:
+            candidate = obstacle + buffer
 
-                target = safe_target
-                target_type = "STRUCTURE LIMITED"
-                obstacle = nearest
-                obstacle_type = "SUPPORT"
+            if 0 < candidate < entry:
+                reference_target = candidate
 
-        if not 0 < target < entry:
+            else:
+                warnings.append(
+                    "SUPPORT TOO CLOSE"
+                )
 
-            return {
-                "approved": False,
-                "reason": "ORB SUPPORT TOO CLOSE"
-            }
+    # Calculate actual structural reference RR.
+    if reference_target is not None:
 
-    market_rr = calculate_rr(
+        reference_rr = calculate_rr(
+            entry,
+            stop,
+            reference_target,
+            direction
+        )
+
+        if reference_rr + 1e-9 < ORB_MIN_RR:
+
+            warnings.append(
+                "LIMITED STRUCTURAL PROFIT SPACE"
+            )
+
+    elif obstacle is None:
+
+        warnings.append(
+            "NO CONFIRMED MARKET OBSTACLE"
+        )
+
+    # Theoretical TP1 reward is not evidence
+    # of available market profit space.
+    planned_rr = calculate_rr(
         entry,
         stop,
-        target,
+        tp1_target,
         direction
     )
 
     approved = (
-        market_rr + 1e-9 >= ORB_MIN_RR
+        planned_rr + 1e-9 >= ORB_MIN_RR
     )
 
     return {
         "approved": approved,
+
         "reason": (
-            "ORB MARKET SPACE APPROVED"
+            "ORB ADVISORY MODE APPROVED"
             if approved
-            else "ORB INSUFFICIENT NET RR"
+            else "INVALID ORB RISK PLAN"
         ),
-        "market_target": target,
-        "market_rr": market_rr,
+
+        "market_target": tp1_target,
+        "market_rr": planned_rr,
         "required_rr": ORB_MIN_RR,
-        "obstacle": obstacle,
+
+        "obstacle": (
+            obstacle
+            if obstacle is not None
+            else tp1_target
+        ),
+
         "obstacle_type": obstacle_type,
-        "target_type": target_type,
+
+        "target_type": "PARTIAL TP1 NET 2R",
+
         "pdh": pdh,
         "pdl": pdl,
-        "fixed_target": fixed_target,
+
+        "fixed_target": minimum_target,
+        "minimum_target": minimum_target,
+
+        "reference_target": reference_target,
+        "reference_rr": reference_rr,
+
+        "market_obstacle_found": (
+            obstacle is not None
+        ),
+
+        "market_filter_mode": "ADVISORY",
+
+        "market_warnings": warnings,
+
         "atr": atr,
         "atr_buffer": buffer,
-        "unit_risk": risk_per_unit(entry, stop),
+
+        "unit_risk": risk_per_unit(
+            entry, stop
+        ),
+
         "unit_profit": profit_per_unit(
-            entry, target
+            entry, tp1_target
         )
     }
 
@@ -284,6 +364,7 @@ def evaluate_orb_space(signal, candles):
 def evaluate_market_space(signal, candles):
 
     if signal["strategy"] == "D":
+
         return evaluate_orb_space(
             signal,
             candles
@@ -311,6 +392,7 @@ def evaluate_market_space(signal, candles):
         raise ValueError("Invalid SHORT stop")
 
     if len(candles) < 30:
+
         return {
             "approved": False,
             "reason": "INSUFFICIENT MARKET DATA"
@@ -330,6 +412,7 @@ def evaluate_market_space(signal, candles):
         ]
 
         if not obstacles:
+
             return {
                 "approved": False,
                 "reason": "NO CONFIRMED RESISTANCE",
@@ -340,6 +423,7 @@ def evaluate_market_space(signal, candles):
         target = obstacle - buffer
 
         if target <= entry:
+
             return {
                 "approved": False,
                 "reason": "RESISTANCE TOO CLOSE"
@@ -354,6 +438,7 @@ def evaluate_market_space(signal, candles):
         ]
 
         if not obstacles:
+
             return {
                 "approved": False,
                 "reason": "NO CONFIRMED SUPPORT",
@@ -364,6 +449,7 @@ def evaluate_market_space(signal, candles):
         target = obstacle + buffer
 
         if not 0 < target < entry:
+
             return {
                 "approved": False,
                 "reason": "SUPPORT TOO CLOSE"
@@ -373,6 +459,7 @@ def evaluate_market_space(signal, candles):
     unit_profit = profit_per_unit(entry, target)
 
     if unit_profit <= 0:
+
         return {
             "approved": False,
             "reason": "NO NET PROFIT SPACE"
@@ -389,11 +476,13 @@ def evaluate_market_space(signal, candles):
 
     return {
         "approved": approved,
+
         "reason": (
             "MARKET SPACE APPROVED"
             if approved
             else "INSUFFICIENT MARKET RR"
         ),
+
         "market_target": target,
         "market_rr": market_rr,
         "required_rr": required_rr,
@@ -428,7 +517,9 @@ def apply_market_filter(signal, candles):
         print(key.upper(), ":", value)
 
     if not result["approved"]:
+
         print("DECISION: MARKET SPACE REJECTED")
+
         return None
 
     updated = dict(signal)
@@ -451,6 +542,38 @@ def apply_market_filter(signal, candles):
             result["market_rr"]
         )
 
-    print("DECISION: MARKET SPACE APPROVED")
+        updated["orb_minimum_target"] = (
+            result["minimum_target"]
+        )
+
+        updated["market_reference_target"] = (
+            result["reference_target"]
+        )
+
+        updated["market_reference_rr"] = (
+            result["reference_rr"]
+        )
+
+        updated["market_obstacle_found"] = (
+            result["market_obstacle_found"]
+        )
+
+        updated["market_filter_mode"] = (
+            result["market_filter_mode"]
+        )
+
+        updated["market_warnings"] = (
+            result["market_warnings"]
+        )
+
+        print(
+            "DECISION: ORB ADVISORY APPROVED"
+        )
+
+    else:
+
+        print(
+            "DECISION: MARKET SPACE APPROVED"
+        )
 
     return updated
