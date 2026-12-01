@@ -1048,11 +1048,19 @@ def execute_order(order, signal):
             order["direction"]
         )
 
-        tp1_price_text = round_step(
-            position_targets["tp1"],
-            spec["price_step"],
-            upward=order["direction"] == "LONG"
-        )
+        
+        if order["strategy"] == "D":
+
+            tp1_price_text = order["target"]
+
+        else:
+
+            tp1_price_text = round_step(
+                position_targets["tp1"],
+                spec["price_step"],
+                upward=order["direction"] == "LONG"
+            )
+
 
         tp1_size_text = order["target_size"]
 
@@ -1106,13 +1114,27 @@ def execute_order(order, signal):
         print("BREAKEVEN:", position_targets["breakeven"])
         print("TRAIL START:", position_targets["trail_start"])
 
-        partial_tp = place_partial_take_profit(
-            order["symbol"],
-            order["direction"],
-            tp1_size_text,
-            tp1_price_text,
-            tp1_client_oid
-        )
+        
+        if order["strategy"] == "D":
+
+            partial_tp = place_full_take_profit(
+                order["symbol"],
+                order["direction"],
+                tp1_size_text,
+                tp1_price_text,
+                tp1_client_oid
+            )
+
+        else:
+
+            partial_tp = place_partial_take_profit(
+                order["symbol"],
+                order["direction"],
+                tp1_size_text,
+                tp1_price_text,
+                tp1_client_oid
+            )
+
 
         if not isinstance(partial_tp, dict):
             raise RuntimeError(
@@ -1529,6 +1551,22 @@ def update_trailing_stop(record, live_position):
 
     if not record.get("tp1_completed"):
         return False
+    
+     
+def update_trailing_stop(record, live_position):
+
+    if MODE != "auto_trade" or not EXECUTION_ENABLED:
+        raise RuntimeError("Stop modification disabled")
+
+    if not record.get("tp1_completed"):
+        return False
+
+    if not record.get("breakeven_activated"):
+        return False
+
+    symbol = record["symbol"]
+    direction = record["direction"]
+  
 
     if not record.get("breakeven_activated"):
         return False
@@ -1995,10 +2033,38 @@ def manage_positions(snapshot):
 
             continue
 
+       
         if MODE != "auto_trade":
             continue
 
+        if record["strategy"] == "D":
+
+            if record.get("status") != "ACTIVE":
+                raise RuntimeError(
+                    "Invalid ORB position state"
+                )
+
+            if not math.isclose(
+                number(live_position["total"]),
+                number(record["initial_size"]),
+                rel_tol=0,
+                abs_tol=1e-8
+            ):
+                raise RuntimeError(
+                    "Unexpected ORB position size"
+                )
+
+            print("ORB FIXED EXIT MANAGEMENT")
+            print("SYMBOL:", symbol)
+            print("STOP:", record["current_stop"])
+            print("TARGET:", record["tp1_price"])
+            print("TP COVERAGE: 100%")
+            print("TRAILING STOP: DISABLED")
+
+            continue
+
         if not record.get("breakeven_activated"):
+
 
             changed = activate_breakeven(
                 record,
