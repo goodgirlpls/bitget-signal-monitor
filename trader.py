@@ -9,6 +9,7 @@ import urllib.parse
 
 from decimal import Decimal, ROUND_DOWN, ROUND_UP
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from monitor import (
     get_candles,
@@ -42,6 +43,7 @@ from execution import (
     get_live_positions,
     place_partial_take_profit,
     place_full_take_profit,
+    close_position_market,
     modify_stop_loss,
     get_history_protection_orders
 )
@@ -1278,43 +1280,7 @@ def execute_order(order, signal):
             )
 
         
-        if order["strategy"] == "D":
-
-            message = (
-                "Bitget Demo V3.2 ORB 开仓成功\n\n"
-                "策略：D - ORB\n"
-                f"币种：{order['symbol']}\n"
-                f"方向：{order['direction']}\n"
-                f"实际成交价：{actual_price}\n"
-                f"开仓数量：{actual_size} {order['coin']}\n"
-                f"杠杆：{order['leverage']:g}x\n"
-                "保证金模式：全仓 Cross\n"
-                f"名义仓位：{actual_notional:.2f} U\n"
-                f"估算保证金："
-                f"{actual_notional / order['leverage']:.2f} U\n\n"
-                "===== ORB 关键价位 =====\n"
-                f"ORB HIGH：{signal.get('orb_high', 'N/A')}\n"
-                f"ORB LOW：{signal.get('orb_low', 'N/A')}\n"
-                f"PDH：{signal.get('pdh', 'N/A')}\n"
-                f"PDL：{signal.get('pdl', 'N/A')}\n"
-                f"假突破次数：{signal.get('false_breakouts', 0)}\n\n"
-                "===== 风险与收益 =====\n"
-                f"止损价格：{stop_price}\n"
-                f"止盈价格：{tp1_price}\n"
-                f"目标类型：{signal.get('target_type', 'N/A')}\n"
-                f"预计亏损：{actual_risk:.2f} U\n"
-                f"预计净利润：{tp1_profit:.2f} U\n"
-                f"净盈亏比：1:{tp1_rr:.2f}\n\n"
-                "===== 持仓管理 =====\n"
-                "固定止盈比例：100%\n"
-                "固定止损比例：100%\n"
-                "移动止损：关闭\n"
-                "保本移动：关闭\n"
-                "保护订单：已查询确认\n\n"
-                "账户：模拟盘 Demo\n"
-                f"订单编号：{order_id}"
-            )
-
+        
         send_telegram(message)
         print("TRADE AND PROTECTION VERIFIED")
 
@@ -1621,15 +1587,7 @@ def activate_breakeven(record, live_position):
     print("REMAINING SIZE:", remaining_size)
 
     return True
-def update_trailing_stop(record, live_position):
 
-    if MODE != "auto_trade" or not EXECUTION_ENABLED:
-        raise RuntimeError("Stop modification disabled")
-
-    if not record.get("tp1_completed"):
-        return False
-    
-     
 def update_trailing_stop(record, live_position):
 
     if MODE != "auto_trade" or not EXECUTION_ENABLED:
@@ -1638,11 +1596,7 @@ def update_trailing_stop(record, live_position):
     if not record.get("tp1_completed"):
         return False
 
-    if not record.get("breakeven_activated"):
-        return False
 
-    symbol = record["symbol"]
-    direction = record["direction"]
   
 
     if not record.get("breakeven_activated"):
@@ -1998,6 +1952,82 @@ def confirm_position_closed(record):
     print("CLOSED NET PROFIT:", net_profit)
 
     return net_profit
+
+# =========================
+# V3.2 INTRADAY TIME CONTROL
+# =========================
+
+BERLIN_TZ = ZoneInfo("Europe/Berlin")
+
+MAX_HOLD_MINUTES = {
+    "A": 720,
+    "B": 720,
+    "C": 720,
+    "D": 90
+}
+
+ENTRY_CUTOFF_MINUTE = 23 * 60
+EXIT_CUTOFF_MINUTE = 23 * 60 + 30
+
+
+def entry_time_allowed():
+
+    now = datetime.now(BERLIN_TZ)
+
+    minutes = now.hour * 60 + now.minute
+
+    return minutes < ENTRY_CUTOFF_MINUTE
+
+
+def evaluate_time_exit(record):
+
+    now = datetime.now(timezone.utc)
+
+    opened = datetime.fromisoformat(
+        record["opened_at"]
+    )
+
+    if opened.tzinfo is None:
+        raise RuntimeError("Missing position timezone")
+
+    elapsed = (
+        now - opened
+    ).total_seconds() / 60
+
+    if elapsed < 0:
+        raise RuntimeError("Invalid position age")
+
+    strategy = record["strategy"]
+
+    if strategy not in MAX_HOLD_MINUTES:
+        raise RuntimeError("Unknown strategy")
+
+    limit = MAX_HOLD_MINUTES[strategy]
+
+    local_now = now.astimezone(BERLIN_TZ)
+    local_open = opened.astimezone(BERLIN_TZ)
+
+    minutes = (
+        local_now.hour * 60
+        + local_now.minute
+    )
+
+    print("HOLD MINUTES:", round(elapsed, 2))
+    print("MAX HOLD MINUTES:", limit)
+
+    if local_now.date() != local_open.date():
+        return "OVERNIGHT POSITION"
+
+    if minutes >= EXIT_CUTOFF_MINUTE:
+        return "DAILY CUTOFF"
+
+    if elapsed >= limit:
+        return "MAX HOLD TIME REACHED"
+
+    return None
+
+
+
 def manage_positions(snapshot):
 
     state, state_sha = load_state()
@@ -2111,10 +2141,52 @@ def manage_positions(snapshot):
             continue
 
        
+        
         if MODE != "auto_trade":
             continue
 
+        exit_reason = evaluate_time_exit(record)
+
+        if exit_reason:
+
+            print("TIME EXIT REQUIRED:", exit_reason)
+
+            try:
+
+                close_position_market(
+                    symbol,
+                    record["direction"],
+                    live_position["total"]
+                )
+
+                send_telegram(
+                    "Bitget Demo 超时平仓\n\n"
+                    f"策略：{record['strategy']}\n"
+                    f"币种：{symbol}\n"
+                    f"方向：{record['direction']}\n"
+                    f"原因：{exit_reason}\n"
+                    "持仓已查询确认关闭。\n"
+                    "等待收益及保护订单核验。"
+                )
+
+            except Exception:
+
+                send_telegram(
+                    "Bitget Demo 超时平仓异常\n\n"
+                    f"币种：{symbol}\n"
+                    f"方向：{record['direction']}\n"
+                    "请立即检查持仓及保护订单。"
+                )
+
+                raise
+
+            # Stop this scan until closure is reconciled.
+            raise RuntimeError(
+                "Time exit requires closure reconciliation"
+            )
+
         if record["strategy"] == "D":
+
 
             if record.get("status") != "ACTIVE":
                 raise RuntimeError(
@@ -2307,6 +2379,12 @@ def scan_market():
             )
 
             continue
+
+        if not entry_time_allowed():
+
+            print("DAILY ENTRY CUTOFF - BLOCKED")
+
+            return
 
         execute_order(order, signal)
 
