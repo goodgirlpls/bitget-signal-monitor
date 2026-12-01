@@ -777,8 +777,16 @@ def main():
 # NEW YORK OPENING RANGE BREAKOUT
 # =========================
 
+
 from zoneinfo import ZoneInfo
 from datetime import timedelta
+
+from orb_strategy import (
+    previous_session_levels,
+    opening_range,
+    detect_setup,
+    build_orb_plan
+)
 
 
 NY_TZ = ZoneInfo("America/New_York")
@@ -950,6 +958,7 @@ def orb_session():
     }
 
 
+
 def analyze_orb(symbol):
 
     session = orb_session()
@@ -957,17 +966,9 @@ def analyze_orb(symbol):
     if session is None:
         return None
 
-    print(f"\nORB SCAN: {symbol}")
-
-    print(
-        "NEW YORK:",
-        datetime.now(NY_TZ).isoformat()
-    )
-
-    print(
-        "GERMANY:",
-        datetime.now(DE_TZ).isoformat()
-    )
+    print(f"\nORB V3.2 SCAN: {symbol}")
+    print("NEW YORK:", datetime.now(NY_TZ).isoformat())
+    print("GERMANY:", datetime.now(DE_TZ).isoformat())
 
     opening_ms = int(
         session["open"].timestamp() * 1000
@@ -977,199 +978,81 @@ def analyze_orb(symbol):
         session["range_end"].timestamp() * 1000
     )
 
-    candles_5m = get_multi_candles(
-        symbol, "5m"
+    session_end_ms = int(
+        session["end"].timestamp() * 1000
     )
 
-    candles_1m = get_multi_candles(
-        symbol, "1m"
+    candles_1m = get_multi_candles(symbol, "1m")
+
+    orb = opening_range(
+        candles_1m,
+        opening_ms
     )
 
-    opening_candle = next(
-        (
-            c for c in candles_5m
-            if c["time"] == opening_ms
-        ),
-        None
-    )
-
-    if opening_candle is None:
-        print("ORB: OPENING CANDLE NOT FOUND")
-        return None
-
-    orb_high = opening_candle["high"]
-    orb_low = opening_candle["low"]
+    orb_high = orb["high"]
+    orb_low = orb["low"]
 
     print("ORB HIGH:", orb_high)
     print("ORB LOW:", orb_low)
 
     session_candles = [
         c for c in candles_1m
-        if c["time"] >= range_end_ms
+        if range_end_ms <= c["time"]
+        and c["time"] + 60000 <= session_end_ms
     ]
 
     if len(session_candles) < 2:
+        print("ORB: WAITING FOR SESSION DATA")
         return None
 
     if session_candles[0]["time"] != range_end_ms:
+        print("ORB: INCOMPLETE SESSION DATA")
         return None
 
-    breakout_direction = None
-    breakout_index = None
+    setup = detect_setup(
+        session_candles,
+        orb_high,
+        orb_low
+    )
 
-    for i, candle in enumerate(session_candles[:-1]):
+    print("ORB SETUP STATUS:", setup["status"])
+    print(
+        "FALSE BREAKOUTS:",
+        setup.get("false_breakouts", 0)
+    )
 
-        if (
-            candle["close"] > orb_high
-            and candle["close"] > candle["open"]
-        ):
-            breakout_direction = "LONG"
-            breakout_index = i
-            break
-
-        if (
-            candle["close"] < orb_low
-            and candle["close"] < candle["open"]
-        ):
-            breakout_direction = "SHORT"
-            breakout_index = i
-            break
-
-    if breakout_direction is None:
-        print("ORB: WAITING FOR BREAKOUT")
+    if setup["status"] != "CONFIRMED":
         return None
 
-    last = session_candles[-1]
-    price = last["close"]
-
-    retest_candles = session_candles[
-        breakout_index + 1:
-    ]
-
-    if not retest_candles:
-        return None
-
-    direction = breakout_direction
-
-    if direction == "LONG":
-
-        tolerance = (
-            orb_high * ORB_RETEST_TOLERANCE
-        )
-
-        if any(
-            c["close"] < orb_high - tolerance
-            for c in retest_candles
-        ):
-            print("ORB: LONG BREAKOUT INVALIDATED")
-            return None
-
-        def valid_retest(c):
-            return (
-                c["low"] <= orb_high + tolerance
-                and c["close"] > orb_high
-                and c["close"] > c["open"]
-            )
-
-        if not valid_retest(last):
-            print("ORB: WAITING FOR LONG RETEST")
-            return None
-
-        if any(
-            valid_retest(c)
-            for c in retest_candles[:-1]
-        ):
-            print("ORB: FIRST RETEST ALREADY PASSED")
-            return None
-
-        stop = min(
-            c["low"] for c in retest_candles
-        ) - tolerance
-
-        reason = "纽约开盘区间向上突破后首次回踩"
-
-    else:
-
-        tolerance = (
-            orb_low * ORB_RETEST_TOLERANCE
-        )
-
-        if any(
-            c["close"] > orb_low + tolerance
-            for c in retest_candles
-        ):
-            print("ORB: SHORT BREAKOUT INVALIDATED")
-            return None
-
-        def valid_retest(c):
-            return (
-                c["high"] >= orb_low - tolerance
-                and c["close"] < orb_low
-                and c["close"] < c["open"]
-            )
-
-        if not valid_retest(last):
-            print("ORB: WAITING FOR SHORT RETEST")
-            return None
-
-        if any(
-            valid_retest(c)
-            for c in retest_candles[:-1]
-        ):
-            print("ORB: FIRST RETEST ALREADY PASSED")
-            return None
-
-        stop = max(
-            c["high"] for c in retest_candles
-        ) + tolerance
-
-        reason = "纽约开盘区间向下突破后首次反抽"
-
-    if direction == "LONG" and not 0 < stop < price:
-        return None
-
-    if direction == "SHORT" and stop <= price:
-        return None
-
-    try:
-        plan = build_risk_plan(
-            entry=price,
-            stop=stop,
-            direction=direction,
-            risk_budget=MAX_RISK,
-            max_notional=CAPITAL * MAX_LEVERAGE,
-            required_rr=ORB_MIN_RR
-        )
-
-    except ValueError as error:
-        print("ORB RISK PLAN REJECTED:", str(error))
-        return None
-
-    target = plan["target"]
-    quantity = plan["quantity"]
-    notional = plan["notional"]
-    estimated_loss = plan["estimated_loss"]
-    estimated_cost = plan["estimated_cost"]
-    net_profit = plan["net_profit"]
-    net_rr = plan["net_rr"]
-
-    if notional < 5:
-        return None
-
-    if net_rr < ORB_MIN_RR - 1e-9:
-        return None
-
-    candle_time = last["time"] + 60000
+    candle_time = setup["candle_time"]
 
     now_ms = int(
         datetime.now(timezone.utc).timestamp() * 1000
     )
 
-    if not (
-        0 <= now_ms - candle_time
-        < ORB_SIGNAL_MAX_AGE_MS
-    ):
+    if orb_session() is None:
+        print("ORB: SESSION CLOSED")
+        return None
+
+    if not 0 <= now_ms - candle_time < 60000:
         print("ORB: SIGNAL EXPIRED")
+        return None
+
+    plan = build_orb_plan(
+        setup=setup,
+        risk_budget=MAX_RISK,
+        max_notional=CAPITAL * MAX_LEVERAGE
+    )
+
+    if plan is None:
+        return None
+
+    if plan["notional"] < 5:
+        print("ORB: NOTIONAL TOO SMALL")
+        return None
+
+    if plan["net_rr"] < ORB_MIN_RR - 1e-9:
+        print("ORB: INSUFFICIENT NET RR")
         return None
 
     previous_volumes = [
@@ -1178,14 +1061,21 @@ def analyze_orb(symbol):
     ]
 
     average_volume = (
-        sum(previous_volumes)
-        / len(previous_volumes)
+        sum(previous_volumes) / len(previous_volumes)
         if previous_volumes else 0
     )
 
     volume_ratio = (
-        last["volume"] / average_volume
+        session_candles[-1]["volume"] / average_volume
         if average_volume > 0 else 0
+    )
+
+    direction = setup["direction"]
+
+    reason = (
+        "ORB向上突破回踩及价格行为确认"
+        if direction == "LONG"
+        else "ORB向下突破反抽及价格行为确认"
     )
 
     signal = {
@@ -1194,15 +1084,15 @@ def analyze_orb(symbol):
         "strategy": "D",
         "reason": reason,
         "direction": direction,
-        "entry": price,
-        "stop": stop,
-        "target": target,
-        "quantity": quantity,
-        "notional": notional,
-        "estimated_loss": estimated_loss,
-        "estimated_cost": estimated_cost,
-        "net_profit": net_profit,
-        "net_rr": net_rr,
+        "entry": plan["entry"],
+        "stop": plan["stop"],
+        "target": plan["target"],
+        "quantity": plan["quantity"],
+        "notional": plan["notional"],
+        "estimated_loss": plan["estimated_loss"],
+        "estimated_cost": plan["estimated_cost"],
+        "net_profit": plan["net_profit"],
+        "net_rr": plan["net_rr"],
         "volume_ratio": volume_ratio,
         "ema_spread": None,
         "compression": None,
@@ -1211,6 +1101,8 @@ def analyze_orb(symbol):
         "max_age_ms": 60000,
         "orb_high": orb_high,
         "orb_low": orb_low,
+        "breakout_time": setup["breakout_time"],
+        "false_breakouts": setup["false_breakouts"],
         "signal_id": (
             f"{symbol}-ORB-"
             f"{session['open'].date()}-"
@@ -1221,17 +1113,15 @@ def analyze_orb(symbol):
     print("ORB: CANDIDATE SIGNAL")
     print("STRATEGY: D")
     print("DIRECTION:", direction)
-    print("ENTRY:", price)
-    print("STOP:", stop)
-    print("TARGET:", target)
-    print("NET RR:", net_rr)
+    print("ENTRY:", signal["entry"])
+    print("STOP:", signal["stop"])
+    print("TARGET:", signal["target"])
+    print("NET RR:", signal["net_rr"])
 
     return signal
 
 
-# =========================
-# COMBINED STRATEGY ENGINE
-# =========================
+
 
 def analyze_signal(symbol, candles):
 
