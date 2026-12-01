@@ -41,6 +41,7 @@ from execution import (
     place_order,
     get_live_positions,
     place_partial_take_profit,
+    place_full_take_profit,
     modify_stop_loss,
     get_history_protection_orders
 )
@@ -563,11 +564,28 @@ def build_order(signal, snapshot, risk_budget):
             required_rr=required_rr
         )
 
-        target_text = round_step(
-            plan["target"],
-            spec["price_step"],
-            upward=is_long
-        )
+        
+        if strategy == "D":
+
+            if "orb_selected_target" not in signal:
+                raise RuntimeError(
+                    "Missing ORB selected target"
+                )
+
+            target_text = round_step(
+                signal["orb_selected_target"],
+                spec["price_step"],
+                upward=not is_long
+            )
+
+        else:
+
+            target_text = round_step(
+                plan["target"],
+                spec["price_step"],
+                upward=is_long
+            )
+
 
         target = number(target_text)
         if "market_target" not in signal:
@@ -661,30 +679,41 @@ def build_order(signal, snapshot, risk_budget):
 
     if size < number(spec["min_size"]):
         raise RuntimeError("Quantity below minimum")
-    tp1_size_text = round_step(
-        size * TP1_RATIO,
-        spec["size_step"]
-    )
+    
+    if strategy == "D":
 
-    tp1_size = number(tp1_size_text)
-    remaining_size = size - tp1_size
+        tp1_size_text = size_text
 
-    minimum_size = number(spec["min_size"])
+        print("ORB FULL TAKE PROFIT")
+        print("TP COVERAGE: 100%")
 
-    if tp1_size < minimum_size:
-        raise RuntimeError(
-            "Partial TP quantity below minimum"
+    else:
+
+        tp1_size_text = round_step(
+            size * TP1_RATIO,
+            spec["size_step"]
         )
 
-    if remaining_size < minimum_size - 1e-8:
-        raise RuntimeError(
-            "Remaining quantity below minimum"
-        )
+        tp1_size = number(tp1_size_text)
+        remaining_size = size - tp1_size
 
-    if not 0 < tp1_size < size:
-        raise RuntimeError(
-            "Invalid partial TP quantity"
-        )
+        minimum_size = number(spec["min_size"])
+
+        if tp1_size < minimum_size:
+            raise RuntimeError(
+                "Partial TP quantity below minimum"
+            )
+
+        if remaining_size < minimum_size - 1e-8:
+            raise RuntimeError(
+                "Remaining quantity below minimum"
+            )
+
+        if not 0 < tp1_size < size:
+            raise RuntimeError(
+                "Invalid partial TP quantity"
+            )
+
     notional = size * price
 
     min_notional = max(
