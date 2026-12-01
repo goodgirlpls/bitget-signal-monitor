@@ -360,6 +360,116 @@ def place_partial_take_profit(
     )
 
 
+# =========================
+# ORB V3.2 FULL TAKE PROFIT
+# =========================
+
+def place_full_take_profit(
+    symbol,
+    direction,
+    size,
+    target,
+    client_oid
+):
+
+    if symbol not in SYMBOLS:
+        raise RuntimeError("Invalid symbol")
+
+    if direction not in ("LONG", "SHORT"):
+        raise RuntimeError("Invalid direction")
+
+    requested_size = positive_number(size)
+    target_price = positive_number(target)
+
+    if not client_oid:
+        raise RuntimeError("Missing client order ID")
+
+    hold_side = (
+        "long" if direction == "LONG"
+        else "short"
+    )
+
+    positions = [
+        p for p in get_live_positions(symbol)
+        if p.get("holdSide") == hold_side
+    ]
+
+    if len(positions) != 1:
+        raise RuntimeError(
+            "Position not uniquely confirmed"
+        )
+
+    position = positions[0]
+
+    position_size = positive_number(
+        position["total"]
+    )
+
+    entry_price = positive_number(
+        position["openPriceAvg"]
+    )
+
+    if not math.isclose(
+        requested_size,
+        position_size,
+        rel_tol=0,
+        abs_tol=1e-8
+    ):
+        raise RuntimeError(
+            "Full TP size mismatch"
+        )
+
+    if direction == "LONG":
+        if target_price <= entry_price:
+            raise RuntimeError(
+                "Invalid LONG take profit"
+            )
+
+    if direction == "SHORT":
+        if target_price >= entry_price:
+            raise RuntimeError(
+                "Invalid SHORT take profit"
+            )
+
+    body = {
+        "symbol": symbol,
+        "productType": PRODUCT_TYPE,
+        "marginCoin": MARGIN_COIN,
+        "planType": "profit_plan",
+        "triggerPrice": str(target),
+        "triggerType": "fill_price",
+        "executePrice": "0",
+        "holdSide": hold_side,
+        "size": str(size),
+        "clientOid": client_oid
+    }
+
+    print("===== ORB FULL TAKE PROFIT =====")
+    print("SYMBOL:", symbol)
+    print("DIRECTION:", direction)
+    print("POSITION SIZE:", position_size)
+    print("TARGET PRICE:", target_price)
+    print("TP COVERAGE: 100%")
+
+    result = demo_post(
+        "/api/v2/mix/order/place-tpsl-order",
+        body
+    )
+
+    if not isinstance(result, dict):
+        raise RuntimeError(
+            "Invalid full TP response"
+        )
+
+    if not result.get("orderId"):
+        raise RuntimeError(
+            "Full TP order ID missing"
+        )
+
+    return result
+
+
+
 def modify_stop_loss(
     symbol,
     direction,
