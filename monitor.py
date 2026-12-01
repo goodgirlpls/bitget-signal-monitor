@@ -19,7 +19,7 @@ from risk import (
 # STRATEGY SETTINGS
 # =========================
 
-VERSION = "3.1"
+VERSION = "3.2"
 
 SYMBOLS = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
 
@@ -822,7 +822,7 @@ def orb_session_status():
     if minutes < 575:
         return "正在建立开盘区间"
 
-    if minutes >= 630:
+    if minutes >= 660:
         return "今日ORB交易窗口已结束"
 
     return "交易窗口开放，等待检测"
@@ -935,7 +935,7 @@ def orb_session():
 
     range_end = session_open + timedelta(minutes=5)
 
-    session_end = session_open + timedelta(hours=1)
+    session_end = session_open + timedelta(minutes=90)
 
     if now_ny.weekday() >= 5:
         return None
