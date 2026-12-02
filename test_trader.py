@@ -1324,6 +1324,351 @@ class TraderTests(unittest.TestCase):
                 "Residual protection orders"
             ):
                 trader.confirm_position_closed(record)
+
+# =========================
+# V3.5 SAFETY TEST UPDATE
+# =========================
+
+class TraderTestsV35(TraderTests):
+
+    def setUp(self):
+
+        super().setUp()
+
+        telegram_patch = patch(
+            "trader.send_telegram"
+        )
+
+        telegram_patch.start()
+        self.addCleanup(telegram_patch.stop)
+
+    def make_dynamic_record(self):
+
+        return {
+            "symbol": "BTCUSDT",
+            "strategy": "C",
+            "direction": "LONG",
+            "entry_price": 60000.0,
+            "initial_stop": 59800.0,
+            "initial_size": 0.01,
+            "tp1_size": 0.005,
+            "tp1_price": 60800.0,
+            "tp1_completed": False,
+            "breakeven_activated": False,
+            "breakeven_price": 60150.0,
+            "current_stop": 59800.0,
+            "remaining_size": 0.01,
+            "stop_order_ids": ["STOP-1"],
+            "target_order_ids": ["TP-1"],
+            "status": "ACTIVE"
+        }
+
+    def make_live_position(
+        self,
+        size="0.005",
+        price="61000"
+    ):
+
+        return {
+            "symbol": "BTCUSDT",
+            "holdSide": "long",
+            "total": size,
+            "markPrice": price
+        }
+
+    def make_stop_plans(
+        self,
+        plan_type="loss_plan",
+        price="59800"
+    ):
+
+        return [{
+            "symbol": "BTCUSDT",
+            "holdSide": "long",
+            "planStatus": "live",
+            "tradeSide": "close",
+            "planType": plan_type,
+            "orderId": "STOP-1",
+            "triggerType": "fill_price",
+            "triggerPrice": price
+        }]
+
+    def test_execution_disabled(self):
+
+        with patch("trader.MODE", "auto_trade"), \
+             patch("trader.EXECUTION_ENABLED", False), \
+             patch("trader.place_order") as mock_order:
+
+            result = trader.execute_order(
+                {},
+                {"strategy": "D"}
+            )
+
+            self.assertFalse(result)
+            mock_order.assert_not_called()
+
+    def test_breakeven_requires_tp1_fill(self):
+
+        record = self.make_dynamic_record()
+
+        position = self.make_live_position(
+            size="0.01"
+        )
+
+        with patch("trader.MODE", "auto_trade"), \
+             patch("trader.EXECUTION_ENABLED", True), \
+             patch(
+                 "trader.confirm_tp1_fill",
+                 return_value=False
+             ) as confirm, \
+             patch("trader.modify_stop_loss") as modify:
+
+            result = trader.activate_breakeven(
+                record, position
+            )
+
+            self.assertFalse(result)
+
+            confirm.assert_called_once()
+
+            modify.assert_not_called()
+
+    def test_stop_modification_success(self):
+
+        for plan_type in (
+            "loss_plan",
+            "pos_loss"
+        ):
+
+            with self.subTest(plan_type=plan_type):
+
+                record = self.make_dynamic_record()
+
+                position = self.make_live_position()
+
+                plans = self.make_stop_plans(
+                    plan_type=plan_type
+                )
+
+                with patch("trader.MODE", "auto_trade"), \
+                     patch("trader.EXECUTION_ENABLED", True), \
+                     patch("trader.confirm_tp1_fill", return_value=True), \
+                     patch("trader.get_protection_orders", return_value=plans), \
+                     patch("trader.modify_stop_loss", return_value={
+                         "orderId": "STOP-1"
+                     }) as modify, \
+                     patch("trader.verify_protection", return_value={
+                         "verified": True,
+                         "stop_ids": ["STOP-1"],
+                         "target_ids": []
+                     }):
+
+                    result = trader.activate_breakeven(
+                        record, position
+                    )
+
+                    self.assertTrue(result)
+
+                    modify.assert_called_once_with(
+                        "BTCUSDT",
+                        "LONG",
+                        "STOP-1",
+                        59800.0,
+                        "60150.0",
+                        0.005,
+                        plan_type
+                    )
+
+                    self.assertEqual(
+                        record["remaining_size"],
+                        0.005
+                    )
+
+                    self.assertEqual(
+                        record["current_stop"],
+                        60150.0
+                    )
+
+                    self.assertEqual(
+                        record["status"],
+                        "BREAKEVEN"
+                    )
+
+                    self.assertTrue(
+                        record["breakeven_activated"]
+                    )
+
+                    self.assertTrue(
+                        record["tp1_completed"]
+                    )
+
+                    self.assertEqual(
+                        record["target_order_ids"],
+                        []
+                    )
+
+    def test_stop_modification_failure(self):
+
+        record = self.make_dynamic_record()
+
+        position = self.make_live_position()
+
+        plans = self.make_stop_plans()
+
+        with patch("trader.MODE", "auto_trade"), \
+             patch("trader.EXECUTION_ENABLED", True), \
+             patch("trader.confirm_tp1_fill", return_value=True), \
+             patch("trader.get_protection_orders", return_value=plans), \
+             patch("trader.modify_stop_loss", side_effect=RuntimeError(
+                 "API rejected"
+             )), \
+             patch("trader.verify_protection") as verify:
+
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "API rejected"
+            ):
+
+                trader.activate_breakeven(
+                    record,
+                    position
+                )
+
+            verify.assert_not_called()
+
+            self.assertFalse(
+                record["breakeven_activated"]
+            )
+
+            self.assertEqual(
+                record["current_stop"],
+                59800.0
+            )
+
+            self.assertEqual(
+                record["status"],
+                "ACTIVE"
+            )
+
+    def test_breakeven_verification_failure(self):
+
+        record = self.make_dynamic_record()
+
+        position = self.make_live_position()
+
+        plans = self.make_stop_plans()
+
+        with patch("trader.MODE", "auto_trade"), \
+             patch("trader.EXECUTION_ENABLED", True), \
+             patch("trader.confirm_tp1_fill", return_value=True), \
+             patch("trader.get_protection_orders", return_value=plans), \
+             patch("trader.modify_stop_loss", return_value={
+                 "orderId": "STOP-1"
+             }), \
+             patch("trader.verify_protection", return_value={
+                 "verified": False
+             }):
+
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "Breakeven protection not verified"
+            ):
+
+                trader.activate_breakeven(
+                    record,
+                    position
+                )
+
+            self.assertFalse(
+                record["breakeven_activated"]
+            )
+
+            self.assertEqual(
+                record["current_stop"],
+                59800.0
+            )
+
+            self.assertEqual(
+                record["status"],
+                "ACTIVE"
+            )
+
+    def test_trailing_stop_update_success(self):
+
+        record = self.make_dynamic_record()
+
+        record.update({
+            "tp1_completed": True,
+            "breakeven_activated": True,
+            "trailing_activated": True,
+            "trail_start_price": 61000.0,
+            "current_stop": 60150.0,
+            "remaining_size": 0.005,
+            "target_order_ids": [],
+            "status": "TRAILING"
+        })
+
+        position = self.make_live_position(
+            price="62000"
+        )
+
+        plans = self.make_stop_plans(
+            price="60150"
+        )
+
+        candles = [
+            {"time": i * 900000}
+            for i in range(40)
+        ]
+
+        with patch("trader.MODE", "auto_trade"), \
+             patch("trader.EXECUTION_ENABLED", True), \
+             patch("trader.get_candles", return_value=candles), \
+             patch("trader.calculate_atr", return_value=100.0), \
+             patch("trader.find_structure_levels", return_value={
+                 "support": [61000.0],
+                 "resistance": []
+             }), \
+             patch("trader.get_protection_orders", return_value=plans), \
+             patch("trader.modify_stop_loss", return_value={
+                 "orderId": "STOP-1"
+             }) as modify, \
+             patch("trader.verify_protection", return_value={
+                 "verified": True,
+                 "stop_ids": ["STOP-1"],
+                 "target_ids": []
+             }):
+
+            result = trader.update_trailing_stop(
+                record,
+                position
+            )
+
+            self.assertTrue(result)
+
+            self.assertEqual(
+                record["current_stop"],
+                60985.0
+            )
+
+            self.assertEqual(
+                record["status"],
+                "TRAILING"
+            )
+
+            modify.assert_called_once()
+
+
+# Load only the updated test class.
+# All original tests are inherited.
+def load_tests(loader, tests, pattern):
+
+    return loader.loadTestsFromTestCase(
+        TraderTestsV35
+    )
+
+
 if __name__ == "__main__":
 
     unittest.main(verbosity=2)
+
