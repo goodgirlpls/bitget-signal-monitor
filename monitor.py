@@ -60,7 +60,7 @@ MAX_LEVERAGE = 100
 # ABC RESEARCH SETTINGS
 # =========================
 
-ABC_RESEARCH_ONLY = True
+ABC_RESEARCH_ONLY = False
 
 VOLUME_RATIO = 1.2
 
