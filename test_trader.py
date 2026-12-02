@@ -1371,12 +1371,7 @@ class TraderTests(unittest.TestCase):
 # V3.5 SAFETY TEST UPDATE
 # =========================
 
-class TraderTestsV35(TraderTests):
-
-    def setUp(self):
-
-        super().setUp()
-
+class TraderTestsV35
         telegram_patch = patch(
             "trader.send_telegram"
         )
@@ -1699,6 +1694,239 @@ class TraderTestsV35(TraderTests):
             )
 
             modify.assert_called_once()
+
+
+    def test_ab_fixed_targets(self):
+
+        for strategy in ("A", "B"):
+
+            for direction in ("LONG", "SHORT"):
+
+                with self.subTest(
+                    strategy=strategy,
+                    direction=direction
+                ):
+
+                    entry = 60000.0
+
+                    stop = (
+                        59800.0
+                        if direction == "LONG"
+                        else 60200.0
+                    )
+
+                    targets = trader.calculate_position_targets(
+                        entry,
+                        stop,
+                        direction,
+                        strategy=strategy,
+                        management_mode="AB_FIXED",
+                        fixed_rr=3.0
+                    )
+
+                    rr = trader.calculate_rr(
+                        entry,
+                        stop,
+                        targets["tp1"],
+                        direction
+                    )
+
+                    self.assertAlmostEqual(rr, 3.0, places=7)
+                    self.assertEqual(targets["tp1_ratio"], 1.0)
+                    self.assertIsNone(targets["breakeven"])
+                    self.assertIsNone(targets["trail_start"])
+
+    def test_abc_execution_gate(self):
+
+        for strategy in ("A", "B", "C"):
+
+            with self.subTest(strategy=strategy):
+
+                signal = {
+                    "strategy": strategy,
+                    "research_only": False,
+                    "execution_allowed": True
+                }
+
+                with patch("trader.MODE", "auto_trade"), \
+                     patch("trader.ABC_EXECUTION_ENABLED", False), \
+                     patch("trader.place_order") as submit:
+
+                    result = trader.execute_order(
+                        {},
+                        signal
+                    )
+
+                    self.assertFalse(result)
+                    submit.assert_not_called()
+
+    def test_research_signal_always_blocked(self):
+
+        for strategy in ("A", "B", "C"):
+
+            with self.subTest(strategy=strategy):
+
+                signal = {
+                    "strategy": strategy,
+                    "research_only": True,
+                    "execution_allowed": False
+                }
+
+                with patch("trader.MODE", "auto_trade"), \
+                     patch("trader.ABC_EXECUTION_ENABLED", True), \
+                     patch("trader.place_order") as submit:
+
+                    result = trader.execute_order(
+                        {},
+                        signal
+                    )
+
+                    self.assertFalse(result)
+                    submit.assert_not_called()
+
+    def test_ab_market_space_advisory(self):
+
+        for strategy in ("A", "B"):
+
+            for direction in ("LONG", "SHORT"):
+
+                with self.subTest(
+                    strategy=strategy,
+                    direction=direction
+                ):
+
+                    original_build = trader.build_order
+
+                    def advisory_build(
+                        signal,
+                        snapshot,
+                        risk_budget
+                    ):
+
+                        signal = dict(signal)
+                        signal.pop("market_target", None)
+
+                        signal["market_space_mode"] = "ADVISORY"
+                        signal["research_only"] = False
+                        signal["execution_allowed"] = True
+
+                        return original_build(
+                            signal,
+                            snapshot,
+                            risk_budget
+                        )
+
+                    with patch(
+                        "trader.build_order",
+                        side_effect=advisory_build
+                    ):
+
+                        order = self.build_test_order(
+                            symbol="BTCUSDT",
+                            direction=direction,
+                            strategy=strategy
+                        )
+
+                        self.assertEqual(
+                            Decimal(order["size"]),
+                            Decimal(order["target_size"])
+                        )
+
+                        self.assertGreaterEqual(
+                            order["net_rr"] + 1e-8,
+                            3.0
+                        )
+
+    def test_c_market_space_required(self):
+
+        original_build = trader.build_order
+
+        def missing_market_build(
+            signal,
+            snapshot,
+            risk_budget
+        ):
+
+            signal = dict(signal)
+            signal.pop("market_target", None)
+
+            signal["research_only"] = False
+            signal["execution_allowed"] = True
+
+            return original_build(
+                signal,
+                snapshot,
+                risk_budget
+            )
+
+        with patch(
+            "trader.build_order",
+            side_effect=missing_market_build
+        ):
+
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "Missing market profit space validation"
+            ):
+
+                self.build_test_order(
+                    symbol="BTCUSDT",
+                    direction="LONG",
+                    strategy="C"
+                )
+
+    def test_abc_research_quantity_not_execution_cap(self):
+
+        for strategy in ("A", "B", "C"):
+
+            with self.subTest(strategy=strategy):
+
+                original_build = trader.build_order
+
+                def execution_build(
+                    signal,
+                    snapshot,
+                    risk_budget
+                ):
+
+                    signal = dict(signal)
+
+                    signal["quantity"] = 0.00000001
+                    signal["research_only"] = False
+                    signal["execution_allowed"] = True
+
+                    if strategy in ("A", "B"):
+                        signal["market_space_mode"] = "ADVISORY"
+
+                    order = original_build(
+                        signal,
+                        snapshot,
+                        risk_budget
+                    )
+
+                    self.assertLessEqual(
+                        order["estimated_loss"],
+                        risk_budget + 1e-8
+                    )
+
+                    return order
+
+                with patch(
+                    "trader.build_order",
+                    side_effect=execution_build
+                ):
+
+                    order = self.build_test_order(
+                        symbol="BTCUSDT",
+                        direction="LONG",
+                        strategy=strategy
+                    )
+
+                    self.assertGreater(
+                        float(order["size"]),
+                        0.00000001
+                    )
+
 
 
 # Load only the updated test class.
