@@ -69,7 +69,10 @@ from protection import (
     get_protection_orders
 )
 from contracts import fetch_contracts
-
+from entry_guard import (
+    validate_entry,
+    validate_fill
+)
 from market_space import (
     calculate_atr,
     find_structure_levels
@@ -817,7 +820,83 @@ def check_duplicate(order):
         r.get("clientOid") == order["client_oid"]
         for r in records
     )
+def revalidate_live_entry(order, signal):
 
+    try:
+
+        params = urllib.parse.urlencode({
+            "symbol": order["symbol"],
+            "productType": PRODUCT_TYPE
+        })
+
+        url = (
+            "https://api.bitget.com"
+            "/api/v2/mix/market/ticker?"
+            + params
+        )
+
+        with urllib.request.urlopen(
+            url,
+            timeout=5
+        ) as response:
+
+            result = json.load(response)
+
+        if result.get("code") != "00000":
+            raise RuntimeError("Ticker request failed")
+
+        matches = [
+            item for item in result["data"]
+            if item.get("symbol") == order["symbol"]
+        ]
+
+        if len(matches) != 1:
+            raise RuntimeError("Invalid ticker response")
+
+        ticker = matches[0]
+
+        bid = number(ticker["bidPr"])
+        ask = number(ticker["askPr"])
+
+        quote_age = (
+            int(time.time() * 1000)
+            - int(ticker["ts"])
+        )
+
+        atr = number(signal["market_atr"])
+
+        approved, reason = validate_entry(
+            direction=order["direction"],
+            planned_entry=order["price"],
+            stop=order["stop"],
+            atr=atr,
+            bid=bid,
+            ask=ask,
+            quote_age_ms=quote_age
+        )
+
+        print("===== LIVE ENTRY VALIDATION =====")
+        print("SYMBOL:", order["symbol"])
+        print("STRATEGY:", order["strategy"])
+        print("PLANNED ENTRY:", order["price"])
+        print("LIVE BID:", bid)
+        print("LIVE ASK:", ask)
+        print("STOP:", order["stop"])
+        print("ATR:", atr)
+        print("QUOTE AGE MS:", quote_age)
+        print("APPROVED:", approved)
+        print("REASON:", reason)
+
+        return approved
+
+    except Exception as error:
+
+        print(
+            "LIVE ENTRY CHECK FAILED:",
+            str(error)
+        )
+
+        return False
 def revalidate_orb_entry(order, signal):
 
     now = datetime.now(
@@ -973,7 +1052,22 @@ def execute_order(order, signal):
         print("SIGNAL EXPIRED BEFORE SUBMISSION")
 
         return False
+    if not revalidate_live_entry(order, signal):
 
+        print("LIVE ENTRY REJECTED")
+
+        return False
+
+    age = (
+        int(time.time() * 1000)
+        - int(signal["candle_time"])
+    )
+
+    if not 0 <= age < max_age:
+
+        print("SIGNAL EXPIRED AFTER LIVE CHECK")
+
+        return False
     print("ORDER SUBMISSION")
     print("ORDER STRATEGY:", signal["strategy"])
     print("SIGNAL ID:", signal["signal_id"])
@@ -1156,6 +1250,28 @@ def execute_order(order, signal):
 
         if not valid_prices:
             raise RuntimeError("Unexpected fill price")
+
+        fill_approved, fill_reason = validate_fill(
+            direction=order["direction"],
+            planned_entry=limit_price,
+            fill_price=actual_price,
+            stop=stop_price,
+            target=target_price,
+            quantity=actual_size,
+            risk_budget=min(
+                MAX_RISK,
+                number(order["risk_budget"])
+            ),
+            atr=signal["market_atr"],
+            required_rr=STRATEGY_MIN_RR[
+                order["strategy"]
+            ]
+        )
+
+        print("FILL GUARD:", fill_reason)
+
+        if not fill_approved:
+            raise RuntimeError(fill_reason)
 
         actual_notional = actual_size * actual_price
 
@@ -1419,21 +1535,68 @@ def execute_order(order, signal):
 
 
         return True
+    except Exception as error:
 
-        except Exception:
+        lock_saved = False
+
+        reason = (
+            f"{order['symbol']} | "
+            f"{order['client_oid']} | "
+            f"{type(error).__name__}: {error}"
+        )
+
+        for attempt in range(3):
+
+            try:
+
+                lock_state, lock_sha = load_state()
+
+                block_execution(
+                    lock_state,
+                    lock_sha,
+                    reason
+                )
+
+                verified_state, _ = load_state()
+
+                if not verified_state["execution_blocked"]:
+                    raise RuntimeError(
+                        "Execution lock not confirmed"
+                    )
+
+                lock_saved = True
+
+                print("PERSISTENT EXECUTION LOCK SAVED")
+
+                break
+
+            except Exception as lock_error:
+
+                print(
+                    "LOCK SAVE FAILED:",
+                    str(lock_error)
+                )
+
+                time.sleep(1)
+
+        lock_status = (
+            "持久化熔断已启用。"
+            if lock_saved
+            else "熔断保存失败，请立即手动暂停自动开仓。"
+        )
 
         send_telegram(
             "Bitget Demo 订单异常警报\n\n"
             f"币种：{order['symbol']}\n"
             f"Client ID：{order['client_oid']}\n"
-            "订单可能已提交或成交。\n"
-            "请立即检查持仓及止盈止损。\n"
+            f"异常原因：{error}\n"
+            f"{lock_status}\n"
+            "请检查实际持仓及保护订单。\n"
             "本轮停止，不自动重试。"
         )
 
         raise
-
-def confirm_tp1_fill(record, live_position):
+        
 
 def confirm_tp1_fill(record, live_position):
 
