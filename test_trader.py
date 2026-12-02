@@ -1936,6 +1936,282 @@ class TraderTestsV35(TraderTests):
 
 
 
+    def test_ab_full_take_profit_execution(self):
+
+        for strategy in ("A", "B"):
+
+            for direction in ("LONG", "SHORT"):
+
+                with self.subTest(
+                    strategy=strategy,
+                    direction=direction
+                ):
+
+                    signal = self.make_signal(
+                        "BTCUSDT", direction, strategy
+                    )
+
+                    signal.update({
+                        "research_only": False,
+                        "execution_allowed": True,
+                        "market_space_mode": "ADVISORY",
+                        "market_atr": 100.0,
+                        "candle_time": int(
+                            trader.time.time() * 1000
+                        )
+                    })
+
+                    order = trader.build_order(
+                        signal, self.snapshot, 5.0
+                    )
+
+                    state = {
+                        "positions": {},
+                        "execution_blocked": False
+                    }
+
+                    detail = {
+                        "state": "filled",
+                        "baseVolume": order["size"],
+                        "priceAvg": order["price"]
+                    }
+
+                    protection = {
+                        "verified": True,
+                        "stop_ids": ["STOP-1"],
+                        "target_ids": ["TP-1"]
+                    }
+
+                    with patch("trader.MODE", "auto_trade"), \
+                         patch("trader.EXECUTION_ENABLED", True), \
+                         patch("trader.ABC_EXECUTION_ENABLED", True), \
+                         patch("trader.check_duplicate", return_value=False), \
+                         patch("trader.revalidate_live_entry", return_value=True), \
+                         patch("trader.time.sleep"), \
+                         patch("trader.place_order", return_value={"orderId": "ENTRY-1"}), \
+                         patch("trader.demo_get", return_value=detail), \
+                         patch("trader.load_state", return_value=(state, "test-sha")), \
+                         patch("trader.save_state", return_value="new-sha"), \
+                         patch("trader.verify_protection", return_value=protection), \
+                         patch("trader.place_full_take_profit", return_value={"orderId": "TP-1"}) as full_tp, \
+                         patch("trader.place_partial_take_profit") as partial_tp, \
+                         patch("trader.block_execution") as lock:
+
+                        result = trader.execute_order(
+                            order, signal
+                        )
+
+                        self.assertTrue(result)
+
+                        full_tp.assert_called_once()
+                        partial_tp.assert_not_called()
+                        lock.assert_not_called()
+
+                        key = "BTCUSDT:" + direction
+
+                        record = state["positions"][key]
+
+                        self.assertEqual(
+                            record["management_mode"],
+                            "AB_FIXED"
+                        )
+
+                        self.assertTrue(
+                            record["full_take_profit"]
+                        )
+
+                        self.assertEqual(
+                            record["initial_size"],
+                            record["tp1_size"]
+                        )
+
+                        self.assertEqual(
+                            record["status"], "ACTIVE"
+                        )
+
+                        self.assertEqual(
+                            record["tp1_order_id"], "TP-1"
+                        )
+
+                        args = full_tp.call_args.args
+
+                        self.assertEqual(args[0], "BTCUSDT")
+                        self.assertEqual(args[1], direction)
+
+                        self.assertAlmostEqual(
+                            float(args[2]),
+                            record["initial_size"]
+                        )
+
+                        self.assertAlmostEqual(
+                            float(args[3]),
+                            record["tp1_price"]
+                        )
+
+                        rr = trader.calculate_rr(
+                            record["entry_price"],
+                            record["initial_stop"],
+                            record["tp1_price"],
+                            direction
+                        )
+
+                        self.assertGreaterEqual(
+                            rr + 1e-8, 3.0
+                        )
+
+    def test_ab_fixed_management(self):
+
+        for strategy in ("A", "B"):
+
+            with self.subTest(strategy=strategy):
+
+                record = self.make_dynamic_record()
+
+                record.update({
+                    "strategy": strategy,
+                    "management_mode": "AB_FIXED",
+                    "full_take_profit": True,
+                    "fixed_rr": 3.0,
+                    "tp1_size": 0.01,
+                    "breakeven_price": None,
+                    "trail_start_price": None
+                })
+
+                state = {
+                    "positions": {
+                        "BTCUSDT:LONG": record
+                    }
+                }
+
+                snapshot = {
+                    "positions": [
+                        self.make_live_position(
+                            size="0.01",
+                            price="62000"
+                        )
+                    ],
+                    "pending": []
+                }
+
+                with patch("trader.MODE", "auto_trade"), \
+                     patch("trader.EXECUTION_ENABLED", True), \
+                     patch("trader.load_state", return_value=(state, "test-sha")), \
+                     patch("trader.evaluate_time_exit", return_value=None), \
+                     patch("trader.verify_protection", return_value={
+                         "verified": True,
+                         "stop_ids": ["STOP-1"],
+                         "target_ids": ["TP-1"]
+                     }) as verify, \
+                     patch("trader.sync_tp1_fill") as sync, \
+                     patch("trader.activate_breakeven") as breakeven, \
+                     patch("trader.update_trailing_stop") as trailing, \
+                     patch("trader.modify_stop_loss") as modify, \
+                     patch("trader.save_state") as save:
+
+                    trader.manage_positions(snapshot)
+
+                    verify.assert_called_once()
+                    sync.assert_not_called()
+                    breakeven.assert_not_called()
+                    trailing.assert_not_called()
+                    modify.assert_not_called()
+                    save.assert_not_called()
+
+                    self.assertEqual(
+                        record["current_stop"], 59800.0
+                    )
+
+                    self.assertEqual(
+                        record["status"], "ACTIVE"
+                    )
+
+    def test_ab_fixed_protection_failure(self):
+
+        record = self.make_dynamic_record()
+
+        record.update({
+            "strategy": "A",
+            "management_mode": "AB_FIXED",
+            "full_take_profit": True,
+            "fixed_rr": 3.0,
+            "tp1_size": 0.01
+        })
+
+        state = {
+            "positions": {
+                "BTCUSDT:LONG": record
+            }
+        }
+
+        snapshot = {
+            "positions": [
+                self.make_live_position(size="0.01")
+            ],
+            "pending": []
+        }
+
+        with patch("trader.MODE", "auto_trade"), \
+             patch("trader.EXECUTION_ENABLED", True), \
+             patch("trader.load_state", return_value=(state, "test-sha")), \
+             patch("trader.evaluate_time_exit", return_value=None), \
+             patch("trader.verify_protection", return_value={
+                 "verified": False
+             }), \
+             patch("trader.modify_stop_loss") as modify:
+
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "AB fixed protection not verified"
+            ):
+
+                trader.manage_positions(snapshot)
+
+            modify.assert_not_called()
+
+    def test_ab_fixed_position_closure(self):
+
+        for strategy in ("A", "B"):
+
+            with self.subTest(strategy=strategy):
+
+                record = self.make_dynamic_record()
+
+                record.update({
+                    "strategy": strategy,
+                    "management_mode": "AB_FIXED",
+                    "full_take_profit": True,
+                    "fixed_rr": 3.0,
+                    "initial_risk": 3.0,
+                    "tp1_size": 0.01
+                })
+
+                state = {
+                    "positions": {
+                        "BTCUSDT:LONG": record
+                    }
+                }
+
+                snapshot = {
+                    "positions": [],
+                    "pending": []
+                }
+
+                with patch("trader.MODE", "auto_trade"), \
+                     patch("trader.EXECUTION_ENABLED", True), \
+                     patch("trader.load_state", return_value=(state, "test-sha")), \
+                     patch("trader.confirm_position_closed", return_value=9.0) as confirm, \
+                     patch("trader.save_state", return_value="new-sha") as save:
+
+                    trader.manage_positions(snapshot)
+
+                    confirm.assert_called_once()
+                    save.assert_called_once()
+
+                    self.assertEqual(
+                        state["positions"], {}
+                    )
+
+
 # Load only the updated test class.
 # All original tests are inherited.
 def load_tests(loader, tests, pattern):
