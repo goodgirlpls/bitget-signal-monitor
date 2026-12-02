@@ -94,11 +94,20 @@ STRATEGY_MAX_AGE = {
     "D": 120000
 }
 STRATEGY_MIN_RR = {
-    "A": MIN_RR,
-    "B": MIN_RR,
+    "A": 3.0,
+    "B": 3.0,
     "C": MIN_RR,
     "D": ORB_MIN_RR
 }
+
+ABC_FIXED_RR = {
+    "A": 3.0,
+    "B": 3.0
+}
+
+ABC_RESEARCH_RR = (3.0, 5.0)
+
+ABC_EXECUTION_ENABLED = False
 
 PRODUCT_TYPE = "USDT-FUTURES"
 MARGIN_COIN = "USDT"
@@ -463,12 +472,22 @@ def open_position_risk(snapshot):
 
     return total_risk
 
-
 def check_candidate(signal, snapshot):
+
+    if signal.get("research_only") is True:
+        return False, "Research signal only"
+
+    if signal.get("execution_allowed") is False:
+        return False, "Signal execution disabled"
+
+    if (
+        signal["strategy"] in ("A", "B", "C")
+        and not ABC_EXECUTION_ENABLED
+    ):
+        return False, "ABC execution disabled"
 
     symbol = signal["symbol"]
     strategy = signal["strategy"]
-
     if strategy not in STRATEGY_MAX_AGE:
         return False, "Unsupported strategy"
 
@@ -1005,8 +1024,24 @@ def revalidate_orb_entry(order, signal):
         return False
 def execute_order(order, signal):
 
+    if signal.get("research_only") is True:
+        print("RESEARCH SIGNAL - EXECUTION BLOCKED")
+        return False
+
+    if signal.get("execution_allowed") is False:
+        print("SIGNAL EXECUTION NOT ALLOWED")
+        return False
+
+    if (
+        signal["strategy"] in ("A", "B", "C")
+        and not ABC_EXECUTION_ENABLED
+    ):
+        print("ABC EXECUTION DISABLED")
+        return False
+
     if MODE != "auto_trade":
         raise RuntimeError("Invalid execution mode")
+
 
     if not EXECUTION_ENABLED:
         print("ORDER EXECUTION DISABLED")
