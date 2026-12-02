@@ -38,6 +38,8 @@ jobs:
         run: |
           python - <<'PY'
           import ast
+          from unittest.mock import patch
+
           import risk
           import monitor
           import trader
@@ -48,13 +50,16 @@ jobs:
           import entry_guard
 
           assert monitor.VERSION == "3.5"
-          assert monitor.ABC_RESEARCH_ONLY is True
-          assert trader.ABC_EXECUTION_ENABLED is False
 
           assert trader.STRATEGY_MIN_RR["A"] == 3.0
           assert trader.STRATEGY_MIN_RR["B"] == 3.0
           assert trader.STRATEGY_MIN_RR["C"] == risk.MIN_RR
           assert trader.STRATEGY_MIN_RR["D"] == risk.ORB_MIN_RR
+
+          assert trader.ABC_FIXED_RR == {
+              "A": 3.0,
+              "B": 3.0
+          }
 
           assert trader.risk_per_unit is risk.risk_per_unit
           assert monitor.build_risk_plan is risk.build_risk_plan
@@ -77,31 +82,150 @@ jobs:
           assert functions.count("execute_order") == 1
 
           for strategy in ("A", "B", "C"):
+
               signal = {
                   "strategy": strategy,
                   "research_only": True,
                   "execution_allowed": False
               }
 
-              approved, reason = trader.check_candidate(
-                  signal, {}
-              )
+              with patch("trader.ABC_EXECUTION_ENABLED", True), \
+                   patch("trader.place_order") as submit:
 
-              assert approved is False
-              assert trader.execute_order({}, signal) is False
+                  approved, reason = trader.check_candidate(
+                      signal, {}
+                  )
 
-              signal = {"strategy": strategy}
+                  assert approved is False
+                  assert trader.execute_order({}, signal) is False
 
-              approved, reason = trader.check_candidate(
-                  signal, {}
-              )
+                  submit.assert_not_called()
 
-              assert approved is False
-              assert trader.execute_order({}, signal) is False
+              signal = {
+                  "strategy": strategy,
+                  "research_only": False,
+                  "execution_allowed": True
+              }
 
+              with patch("trader.ABC_EXECUTION_ENABLED", False), \
+                   patch("trader.place_order") as submit:
+
+                  approved, reason = trader.check_candidate(
+                      signal, {}
+                  )
+
+                  assert approved is False
+                  assert trader.execute_order({}, signal) is False
+
+                  submit.assert_not_called()
+
+          print("ABC EXECUTION GATE TEST PASSED")
+
+          def make_signal(strategy):
+
+              return {
+                  "strategy": strategy,
+                  "symbol": "BTCUSDT",
+                  "direction": "LONG",
+                  "entry": 60000.0,
+                  "stop": 59800.0,
+                  "target": 61200.0,
+                  "net_rr": 3.0,
+                  "research_only": True,
+                  "execution_allowed": False,
+                  "legacy_market_status": "PASSED",
+                  "legacy_market_target": 62000.0
+              }
+
+          def route(signals, research=False, orb=None):
+
+              with patch("monitor.ABC_RESEARCH_ONLY", research), \
+                   patch("monitor.analyze_filtered_orb", return_value=orb), \
+                   patch("monitor.analyze_abc_all", return_value=signals), \
+                   patch(
+                       "monitor.annotate_abc_market_space",
+                       side_effect=lambda signal, candles: dict(signal)
+                   ):
+
+                  return monitor.analyze_signal(
+                      "BTCUSDT", []
+                  )
+
+          for strategy in ("A", "B"):
+
+              signal = make_signal(strategy)
+
+              signal["legacy_market_status"] = "REJECTED"
+              signal["legacy_market_target"] = None
+
+              result = route([signal])
+
+              assert result is not None
+              assert result["strategy"] == strategy
+              assert result["research_only"] is False
+              assert result["execution_allowed"] is True
+              assert result["management_mode"] == "AB_FIXED"
+              assert result["market_space_mode"] == "ADVISORY"
+              assert result["fixed_rr"] == 3.0
+
+              assert signal["research_only"] is True
+              assert signal["execution_allowed"] is False
+
+              assert route([signal], research=True) is None
+
+          print("AB ADVISORY ROUTING TEST PASSED")
+
+          signal = make_signal("C")
+
+          result = route([signal])
+
+          assert result is not None
+          assert result["strategy"] == "C"
+          assert result["management_mode"] == "ABC_DYNAMIC"
+          assert result["market_space_mode"] == "REQUIRED"
+          assert result["market_target"] == 62000.0
+          assert result["research_only"] is False
+          assert result["execution_allowed"] is True
+
+          signal["legacy_market_status"] = "REJECTED"
+
+          assert route([signal]) is None
+
+          signal["legacy_market_status"] = "PASSED"
+          signal["legacy_market_target"] = None
+
+          assert route([signal]) is None
+
+          print("C MARKET SPACE ROUTING TEST PASSED")
+
+          result = route([
+              make_signal("C"),
+              make_signal("B"),
+              make_signal("A")
+          ])
+
+          assert result["strategy"] == "A"
+
+          orb = {"strategy": "D"}
+
+          assert route(
+              [make_signal("A")],
+              orb=orb
+          ) == orb
+
+          assert route([]) is None
+
+          print("STRATEGY PRIORITY TEST PASSED")
           print("VERSION:", monitor.VERSION)
           print("EXECUTION ENABLED:", trader.EXECUTION_ENABLED)
+          print("ABC RESEARCH ONLY:", monitor.ABC_RESEARCH_ONLY)
           print("ABC EXECUTION ENABLED:", trader.ABC_EXECUTION_ENABLED)
+
+          assert not (
+              monitor.ABC_RESEARCH_ONLY
+              and trader.ABC_EXECUTION_ENABLED
+          ), "ABC execution enabled before signal routing"
+
           print("ABC RESEARCH SAFETY PASSED")
           print("DUPLICATE FUNCTION CHECK PASSED")
           print("ALL MODULE INTEGRATION TESTS PASSED")
