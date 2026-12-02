@@ -165,7 +165,8 @@ class TestORB(unittest.TestCase):
         self.assertGreaterEqual(
             result.get("false_breakouts", 0), 1
         )
-def test_08_recent_signal(self):
+
+    def test_08_recent_signal(self):
 
         candles = [
             candle(5, 104, 104.5, 103, 104),
@@ -174,7 +175,9 @@ def test_08_recent_signal(self):
             candle(8, 107, 110, 106, 109)
         ]
 
-        result = detect_setup(candles, 105, 95)
+        result = detect_setup(
+            candles, 105, 95
+        )
 
         self.assertEqual(
             result["status"], "CONFIRMED"
@@ -198,7 +201,9 @@ def test_08_recent_signal(self):
             candle(9, 109, 112, 108, 111)
         ]
 
-        result = detect_setup(candles, 105, 95)
+        result = detect_setup(
+            candles, 105, 95
+        )
 
         self.assertNotEqual(
             result["status"], "CONFIRMED"
@@ -213,7 +218,9 @@ def test_08_recent_signal(self):
             candle(8, 106.8, 107, 103, 104)
         ]
 
-        result = detect_setup(candles, 105, 95)
+        result = detect_setup(
+            candles, 105, 95
+        )
 
         self.assertNotEqual(
             result["status"], "CONFIRMED"
