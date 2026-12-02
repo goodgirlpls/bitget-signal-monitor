@@ -2324,11 +2324,8 @@ def annotate_abc_market_space(
 # EXECUTION COMPATIBILITY
 # =========================
 
-def analyze_signal(symbol, candles):
 
-    # Existing trader.py imports this function.
-    # Experimental ABC signals must not be
-    # returned to the legacy order engine.
+def analyze_signal(symbol, candles):
 
     orb_signal = analyze_filtered_orb(
         symbol,
@@ -2344,6 +2341,8 @@ def analyze_signal(symbol, candles):
         candles
     )
 
+    candidates = []
+
     for signal in abc_signals:
 
         annotated = annotate_abc_market_space(
@@ -2352,19 +2351,95 @@ def analyze_signal(symbol, candles):
         )
 
         print(
-            "ABC RESEARCH SIGNAL:",
+            "ABC CANDIDATE:",
             json.dumps(
                 annotated,
                 ensure_ascii=False
             )
         )
 
-    print(
-        "ABC RESEARCH ONLY: "
-        "NO ABC EXECUTION SIGNAL"
+        if ABC_RESEARCH_ONLY:
+
+            continue
+
+        strategy = annotated["strategy"]
+
+        if strategy not in ("A", "B", "C"):
+
+            continue
+
+        candidate = dict(annotated)
+
+        if strategy in ("A", "B"):
+
+            candidate["management_mode"] = "AB_FIXED"
+            candidate["fixed_rr"] = 3.0
+            candidate["market_space_mode"] = "ADVISORY"
+
+        elif strategy == "C":
+
+            if candidate.get(
+                "legacy_market_status"
+            ) != "PASSED":
+
+                print("C: MARKET SPACE REJECTED")
+                continue
+
+            market_target = candidate.get(
+                "legacy_market_target"
+            )
+
+            if market_target is None:
+
+                print("C: MARKET TARGET MISSING")
+                continue
+
+            candidate["market_target"] = market_target
+            candidate["management_mode"] = "ABC_DYNAMIC"
+            candidate["market_space_mode"] = "REQUIRED"
+
+        candidate["research_only"] = False
+        candidate["execution_allowed"] = True
+
+        candidates.append(candidate)
+
+    if ABC_RESEARCH_ONLY:
+
+        print("ABC RESEARCH MODE ACTIVE")
+        return None
+
+    if not candidates:
+
+        print("NO ABC EXECUTION CANDIDATES")
+        return None
+
+    priority = {
+        "A": 0,
+        "B": 1,
+        "C": 2
+    }
+
+    candidates.sort(
+        key=lambda s: priority[s["strategy"]]
     )
 
-    return None
+    selected = candidates[0]
+
+    print("ABC EXECUTION CANDIDATE")
+    print("STRATEGY:", selected["strategy"])
+    print("SYMBOL:", selected["symbol"])
+    print("DIRECTION:", selected["direction"])
+    print("ENTRY:", selected["entry"])
+    print("STOP:", selected["stop"])
+    print("TARGET:", selected["target"])
+    print("NET RR:", selected["net_rr"])
+    print(
+        "MANAGEMENT MODE:",
+        selected["management_mode"]
+    )
+
+    return selected
+
 
 
 # =========================
