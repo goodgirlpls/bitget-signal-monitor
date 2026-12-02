@@ -33,14 +33,21 @@ from market_space import apply_market_filter
 
 
 # =========================
-# STRATEGY SETTINGS
+# VERSION
 # =========================
 
-VERSION = "3.3"
+VERSION = "3.5"
 
-SYMBOLS = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+SYMBOLS = [
+    "BTCUSDT",
+    "ETHUSDT",
+    "SOLUSDT"
+]
 
-BASE_URL = "https://api.bitget.com/api/v2/mix/market/candles"
+BASE_URL = (
+    "https://api.bitget.com"
+    "/api/v2/mix/market/candles"
+)
 
 CAPITAL = 145.0
 MAX_RISK = 5.0
@@ -48,11 +55,33 @@ MAX_DAILY_LOSS = 10.0
 MAX_POSITIONS = 3
 MAX_LEVERAGE = 100
 
+
+# =========================
+# ABC RESEARCH SETTINGS
+# =========================
+
+ABC_RESEARCH_ONLY = True
+
 VOLUME_RATIO = 1.2
 
 COMPRESSION_THRESHOLD = 0.003
-COMPRESSION_BARS = 5
-COMPRESSION_LOOKBACK = 20
+COMPRESSION_BARS = 2
+COMPRESSION_LOOKBACK = 60
+
+MA_PERIODS = (20, 60, 120)
+
+A_CONFIRM_BARS = 2
+
+RETEST_TOLERANCE_ATR = 0.15
+STOP_BUFFER_ATR = 0.15
+
+ABC_RESEARCH_RISK = 0.5
+
+A_MIN_RR = 3.0
+B_MIN_RR = 3.0
+C_MIN_RR = 2.0
+
+C_BREAKOUT_LOOKBACK = 20
 
 CANDLE_MS = 900000
 
@@ -72,13 +101,42 @@ ORB_STATUS = {}
 def current_ms():
 
     return int(
-        datetime.now(timezone.utc).timestamp() * 1000
+        datetime.now(
+            timezone.utc
+        ).timestamp() * 1000
     )
 
 
 # =========================
-# EMA
+# MOVING AVERAGES
 # =========================
+
+def sma(values, period):
+
+    if period <= 0:
+        raise ValueError("Invalid SMA period")
+
+    if len(values) < period:
+        raise RuntimeError("Not enough SMA data")
+
+    result = [None] * len(values)
+
+    running_sum = sum(values[:period])
+
+    result[period - 1] = (
+        running_sum / period
+    )
+
+    for i in range(period, len(values)):
+
+        running_sum += (
+            values[i] - values[i - period]
+        )
+
+        result[i] = running_sum / period
+
+    return result
+
 
 def ema(values, period):
 
@@ -86,6 +144,7 @@ def ema(values, period):
         raise RuntimeError("Not enough EMA data")
 
     result = []
+
     multiplier = 2 / (period + 1)
 
     current = sum(values[:period]) / period
@@ -93,9 +152,11 @@ def ema(values, period):
     for i, value in enumerate(values):
 
         if i < period - 1:
+
             result.append(None)
 
         elif i == period - 1:
+
             result.append(current)
 
         else:
@@ -110,20 +171,187 @@ def ema(values, period):
     return result
 
 
+def calculate_dual_ma(candles):
+
+    closes = [
+        c["close"]
+        for c in candles
+    ]
+
+    return {
+        "ma20": sma(closes, 20),
+        "ma60": sma(closes, 60),
+        "ma120": sma(closes, 120),
+        "ema20": ema(closes, 20),
+        "ema60": ema(closes, 60),
+        "ema120": ema(closes, 120)
+    }
+
+
+def ma_values(indicators, index):
+
+    values = [
+        indicators[key][index]
+        for key in indicators
+    ]
+
+    if any(v is None for v in values):
+
+        return None
+
+    return values
+
+
+def ma_boundaries(indicators, index):
+
+    values = ma_values(
+        indicators,
+        index
+    )
+
+    if values is None:
+
+        return None
+
+    return {
+        "high": max(values),
+        "low": min(values)
+    }
+
+
+def ma_spread(candles, indicators, index):
+
+    bounds = ma_boundaries(
+        indicators,
+        index
+    )
+
+    if bounds is None:
+
+        return None
+
+    return (
+        bounds["high"] - bounds["low"]
+    ) / candles[index]["close"]
+
+
+# =========================
+# ATR
+# =========================
+
+def atr_series(candles, period=14):
+
+    result = [None] * len(candles)
+
+    true_ranges = []
+
+    for i, candle in enumerate(candles):
+
+        if i == 0:
+
+            tr = (
+                candle["high"]
+                - candle["low"]
+            )
+
+        else:
+
+            previous_close = (
+                candles[i - 1]["close"]
+            )
+
+            tr = max(
+                candle["high"] - candle["low"],
+                abs(
+                    candle["high"]
+                    - previous_close
+                ),
+                abs(
+                    candle["low"]
+                    - previous_close
+                )
+            )
+
+        true_ranges.append(tr)
+
+        if i >= period - 1:
+
+            result[i] = (
+                sum(
+                    true_ranges[
+                        i - period + 1:i + 1
+                    ]
+                ) / period
+            )
+
+    return result
+
+
+# =========================
+# TREND
+# =========================
+
+def dual_trend(indicators, index):
+
+    values = ma_values(
+        indicators,
+        index
+    )
+
+    if values is None:
+
+        return None
+
+    bullish = (
+        indicators["ma20"][index]
+        > indicators["ma60"][index]
+        > indicators["ma120"][index]
+
+        and
+
+        indicators["ema20"][index]
+        > indicators["ema60"][index]
+        > indicators["ema120"][index]
+    )
+
+    bearish = (
+        indicators["ma20"][index]
+        < indicators["ma60"][index]
+        < indicators["ma120"][index]
+
+        and
+
+        indicators["ema20"][index]
+        < indicators["ema60"][index]
+        < indicators["ema120"][index]
+    )
+
+    if bullish:
+
+        return "LONG"
+
+    if bearish:
+
+        return "SHORT"
+
+    return None
+
+
 # =========================
 # MARKET DATA REQUEST
 # =========================
 
 def request_candles(params):
 
-    url = BASE_URL + "?" + urllib.parse.urlencode(
-        params
+    url = BASE_URL + "?" + (
+        urllib.parse.urlencode(params)
     )
 
     request = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "BitgetSignalMonitor/3.3"
+            "User-Agent":
+                "BitgetSignalMonitor/3.5"
         }
     )
 
@@ -138,7 +366,12 @@ def request_candles(params):
 
         raise RuntimeError(
             "Bitget market API error: "
-            + str(result.get("msg", "Unknown"))
+            + str(
+                result.get(
+                    "msg",
+                    "Unknown"
+                )
+            )
         )
 
     return result.get("data") or []
@@ -165,33 +398,48 @@ def parse_candle(row):
         if k != "time"
     ):
 
-        raise RuntimeError("Invalid market data")
+        raise RuntimeError(
+            "Invalid market data"
+        )
 
     if not (
         0 < candle["low"]
         <= candle["open"]
         <= candle["high"]
-        and candle["low"]
+
+        and
+
+        candle["low"]
         <= candle["close"]
         <= candle["high"]
-        and candle["volume"] >= 0
+
+        and
+
+        candle["volume"] >= 0
     ):
 
-        raise RuntimeError("Invalid OHLCV")
+        raise RuntimeError(
+            "Invalid OHLCV"
+        )
 
     return candle
 
 
 # =========================
-# MULTI TIMEFRAME DATA
+# MULTI TIMEFRAME
 # =========================
 
-def get_multi_candles(symbol, granularity):
+def get_multi_candles(
+    symbol,
+    granularity
+):
 
     intervals = {
         "1m": 60000,
         "5m": 300000,
-        "15m": 900000
+        "15m": 900000,
+        "1H": 3600000,
+        "4H": 14400000
     }
 
     interval = intervals[granularity]
@@ -223,32 +471,46 @@ def get_multi_candles(symbol, granularity):
 
             candles.append(candle)
 
-    candles.sort(key=lambda c: c["time"])
+    candles.sort(
+        key=lambda c: c["time"]
+    )
 
     if not candles:
 
-        raise RuntimeError("No closed candles")
+        raise RuntimeError(
+            "No closed candles"
+        )
 
     times = [
-        c["time"] for c in candles
+        c["time"]
+        for c in candles
     ]
 
     if len(times) != len(set(times)):
 
-        raise RuntimeError("Duplicate candles")
+        raise RuntimeError(
+            "Duplicate candles"
+        )
 
     if any(
         b - a != interval
-        for a, b in zip(times, times[1:])
+        for a, b in zip(
+            times,
+            times[1:]
+        )
     ):
 
-        raise RuntimeError("Missing candles")
+        raise RuntimeError(
+            "Missing candles"
+        )
 
     if now_ms - (
         times[-1] + interval
     ) >= interval:
 
-        raise RuntimeError("Stale market data")
+        raise RuntimeError(
+            "Stale market data"
+        )
 
     return candles
 
@@ -293,8 +555,10 @@ def send_telegram(symbol, message):
         "inline_keyboard": [
             [
                 {
-                    "text": "🔄 重新检测行情",
-                    "callback_data": f"recheck:{symbol}"
+                    "text":
+                        "🔄 重新检测行情",
+                    "callback_data":
+                        f"recheck:{symbol}"
                 }
             ]
         ]
@@ -342,428 +606,735 @@ def send_telegram(symbol, message):
 
 
 # =========================
-# STRATEGY A
-# EMA COMPRESSION
+# SIX MA COMPRESSION
+# =========================
+
+def find_compression_zones(
+    candles,
+    indicators
+):
+
+    zones = []
+
+    run = []
+
+    def finish_run(indices):
+
+        if len(indices) < COMPRESSION_BARS:
+
+            return
+
+        all_values = []
+
+        for i in indices:
+
+            values = ma_values(
+                indicators,
+                i
+            )
+
+            if values is not None:
+
+                all_values.extend(values)
+
+        if not all_values:
+
+            return
+
+        zones.append({
+            "start_index": indices[0],
+            "end_index": indices[-1],
+            "start_time":
+                candles[indices[0]]["time"],
+            "end_time":
+                candles[indices[-1]]["time"],
+            "high": max(all_values),
+            "low": min(all_values),
+            "bars": len(indices),
+            "spread": ma_spread(
+                candles,
+                indicators,
+                indices[-1]
+            )
+        })
+
+    for i in range(len(candles)):
+
+        spread = ma_spread(
+            candles,
+            indicators,
+            i
+        )
+
+        if (
+            spread is not None
+            and spread <= COMPRESSION_THRESHOLD
+        ):
+
+            run.append(i)
+
+        else:
+
+            finish_run(run)
+
+            run = []
+
+    finish_run(run)
+
+    return zones
+
+
+# =========================
+# COMPRESSION COMPATIBILITY
 # =========================
 
 def detect_compression(
     candles,
-    e20,
-    e60,
-    e120
+    e20=None,
+    e60=None,
+    e120=None
 ):
 
-    spreads = []
+    indicators = calculate_dual_ma(
+        candles
+    )
 
-    for i, candle in enumerate(candles):
+    zones = find_compression_zones(
+        candles[:-1],
+        {
+            key: values[:-1]
+            for key, values
+            in indicators.items()
+        }
+    )
 
-        values = [
-            e20[i],
-            e60[i],
-            e120[i]
-        ]
+    spread = ma_spread(
+        candles,
+        indicators,
+        len(candles) - 1
+    )
 
-        if any(v is None for v in values):
+    if not zones:
 
-            spreads.append(None)
+        return None, spread
+
+    zone = zones[-1]
+
+    if (
+        len(candles) - 1
+        - zone["end_index"]
+        > COMPRESSION_LOOKBACK
+    ):
+
+        return None, spread
+
+    return zone, spread
+
+
+# =========================
+# STRATEGY A / B STATE
+# =========================
+
+def find_dual_ma_setups(
+    candles,
+    indicators,
+    atr_values
+):
+
+    last_index = len(candles) - 1
+
+    closed_indicators = {
+        key: values[:-1]
+        for key, values
+        in indicators.items()
+    }
+
+    zones = find_compression_zones(
+        candles[:-1],
+        closed_indicators
+    )
+
+    if not zones:
+
+        return None, None, None
+
+    zone = zones[-1]
+
+    start = zone["end_index"] + 1
+
+    if (
+        last_index - zone["end_index"]
+        > COMPRESSION_LOOKBACK
+    ):
+
+        return None, None, zone
+
+    direction = None
+
+    first_breakout = None
+
+    confirmed_index = None
+
+    confirmation_count = 0
+
+    first_retest_consumed = False
+
+    price_detached = False
+
+    a_setup = None
+
+    b_setup = None
+
+    for i in range(
+        start,
+        len(candles)
+    ):
+
+        candle = candles[i]
+
+        bounds = ma_boundaries(
+            indicators,
+            i
+        )
+
+        atr = atr_values[i]
+
+        if (
+            bounds is None
+            or atr is None
+            or atr <= 0
+        ):
 
             continue
 
-        spread = (
-            max(values) - min(values)
-        ) / candle["close"]
+        close = candle["close"]
 
-        spreads.append(spread)
+        upper = max(
+            zone["high"],
+            bounds["high"]
+        )
 
-    start = max(
-        0,
-        len(candles) - 1 - COMPRESSION_LOOKBACK
-    )
+        lower = min(
+            zone["low"],
+            bounds["low"]
+        )
 
-    end = len(candles) - 1
+        side = None
 
-    runs = []
-    current_run = []
+        if close > upper:
 
-    for i in range(start, end):
+            side = "LONG"
+
+        elif close < lower:
+
+            side = "SHORT"
+
+        # =====================
+        # FIND BREAKOUT
+        # =====================
+
+        if direction is None:
+
+            if side is None:
+
+                continue
+
+            direction = side
+
+            first_breakout = i
+
+            confirmation_count = 1
+
+            confirmed_index = None
+
+            first_retest_consumed = False
+
+            price_detached = False
+
+            continue
+
+        # =====================
+        # INVALIDATE OR RESET
+        # =====================
 
         if (
-            spreads[i] is not None
-            and spreads[i] <= COMPRESSION_THRESHOLD
+            direction == "LONG"
+            and close < zone["low"]
+        ) or (
+            direction == "SHORT"
+            and close > zone["high"]
         ):
 
-            current_run.append(i)
+            direction = side
+
+            first_breakout = (
+                i if side else None
+            )
+
+            confirmation_count = (
+                1 if side else 0
+            )
+
+            confirmed_index = None
+
+            first_retest_consumed = False
+
+            price_detached = False
+
+            continue
+
+        # =====================
+        # A: BREAKOUT CONFIRM
+        # =====================
+
+        if confirmed_index is None:
+
+            if side == direction:
+
+                confirmation_count += 1
+
+            else:
+
+                direction = None
+
+                first_breakout = None
+
+                confirmation_count = 0
+
+                continue
+
+            if (
+                confirmation_count
+                >= A_CONFIRM_BARS
+            ):
+
+                confirmed_index = i
+
+                if i == last_index:
+
+                    if direction == "LONG":
+
+                        stop = (
+                            min(
+                                zone["low"],
+                                bounds["low"]
+                            )
+                            - STOP_BUFFER_ATR * atr
+                        )
+
+                    else:
+
+                        stop = (
+                            max(
+                                zone["high"],
+                                bounds["high"]
+                            )
+                            + STOP_BUFFER_ATR * atr
+                        )
+
+                    a_setup = {
+                        "strategy": "A",
+                        "direction": direction,
+                        "reason":
+                            "六均线密集突破站稳",
+                        "entry": close,
+                        "stop": stop,
+                        "compression": zone,
+                        "breakout_index":
+                            first_breakout,
+                        "confirmation_index": i
+                    }
+
+                # B cannot occur on
+                # A confirmation candle.
+
+                continue
+
+        # =====================
+        # B: FIRST MA20 RETEST
+        # =====================
+
+        ma20 = indicators["ma20"][i]
+
+        ema20 = indicators["ema20"][i]
+
+        fast_high = max(ma20, ema20)
+
+        fast_low = min(ma20, ema20)
+
+        tolerance = (
+            RETEST_TOLERANCE_ATR * atr
+        )
+
+        trend = dual_trend(
+            indicators,
+            i
+        )
+
+        if first_retest_consumed:
+
+            continue
+
+        if direction == "LONG":
+
+            detached = (
+                candle["low"]
+                > fast_high + tolerance
+            )
+
+            touched = (
+                candle["low"]
+                <= fast_high + tolerance
+            )
+
+            invalid = (
+                close < fast_low - tolerance
+            )
+
+            recovered = (
+                close > fast_high
+                and close > candle["open"]
+            )
+
+            stop = (
+                min(
+                    candle["low"],
+                    fast_low
+                )
+                - STOP_BUFFER_ATR * atr
+            )
 
         else:
 
-            if len(current_run) >= COMPRESSION_BARS:
+            detached = (
+                candle["high"]
+                < fast_low - tolerance
+            )
 
-                runs.append(current_run)
+            touched = (
+                candle["high"]
+                >= fast_low - tolerance
+            )
 
-            current_run = []
+            invalid = (
+                close > fast_high + tolerance
+            )
 
-    if len(current_run) >= COMPRESSION_BARS:
+            recovered = (
+                close < fast_low
+                and close < candle["open"]
+            )
 
-        runs.append(current_run)
+            stop = (
+                max(
+                    candle["high"],
+                    fast_high
+                )
+                + STOP_BUFFER_ATR * atr
+            )
 
-    if not runs:
+        if invalid:
 
-        return None, spreads[-1]
+            first_retest_consumed = True
 
-    run = runs[-1]
+            continue
 
-    zone_high = max(
-        candles[i]["high"]
-        for i in run
-    )
+        if not price_detached:
 
-    zone_low = min(
-        candles[i]["low"]
-        for i in run
-    )
+            if detached:
 
-    return {
-        "high": zone_high,
-        "low": zone_low,
-        "bars": len(run),
-        "end_index": run[-1],
-        "spread": spreads[run[-1]]
-    }, spreads[-1]
+                price_detached = True
+
+            continue
+
+        if touched:
+
+            first_retest_consumed = True
+
+            if (
+                recovered
+                and trend == direction
+                and i == last_index
+            ):
+
+                b_setup = {
+                    "strategy": "B",
+                    "direction": direction,
+                    "reason":
+                        "密集突破后首次回踩20均线",
+                    "entry": close,
+                    "stop": stop,
+                    "compression": zone,
+                    "breakout_index":
+                        first_breakout,
+                    "confirmation_index": i
+                }
+
+    return a_setup, b_setup, zone
 
 
 # =========================
-# ABC STRATEGIES
+# STRATEGY C
+# INDEPENDENT BOS CONTROL
 # =========================
 
-def analyze_abc(symbol, candles):
+def find_bos_setup(
+    candles,
+    indicators,
+    volume_ratio
+):
 
-    closes = [
-        c["close"] for c in candles
-    ]
-
-    volumes = [
-        c["volume"] for c in candles
-    ]
-
-    e20 = ema(closes, 20)
-    e60 = ema(closes, 60)
-    e120 = ema(closes, 120)
-
-    last = candles[-1]
-    previous = candles[-2]
-
-    price = last["close"]
-
-    volume_average = (
-        sum(volumes[-21:-1]) / 20
-    )
-
-    volume_ratio = (
-        last["volume"] / volume_average
-        if volume_average > 0
-        else 0
-    )
-
-    uptrend = (
-        e20[-1] > e60[-1] > e120[-1]
-    )
-
-    downtrend = (
-        e20[-1] < e60[-1] < e120[-1]
-    )
-
-    direction = None
-    strategy = None
-    reason = None
-
-    compression, spread = detect_compression(
-        candles,
-        e20,
-        e60,
-        e120
-    )
-
-    print(f"\nSYMBOL: {symbol}")
-    print("VERSION:", VERSION)
-    print("Close:", price)
-    print("EMA20:", e20[-1])
-    print("EMA60:", e60[-1])
-    print("EMA120:", e120[-1])
-    print("Volume ratio:", round(volume_ratio, 3))
-
-    if spread is not None:
-
-        print(
-            "EMA spread:",
-            round(spread * 100, 4),
-            "%"
-        )
-
-    print("Compression zone:", compression)
-
-    # ABC retains its original volume filter.
-
-    if volume_ratio < VOLUME_RATIO:
-
-        print("DECISION: LOW VOLUME")
+    if len(candles) < 121:
 
         return None
 
-    # =========================
-    # A: COMPRESSION BREAKOUT
-    # =========================
+    if volume_ratio < VOLUME_RATIO:
 
-    if compression is not None:
+        print("C: LOW VOLUME")
 
-        zone_high = compression["high"]
-        zone_low = compression["low"]
+        return None
 
-        highest_ema = max(
-            e20[-1],
-            e60[-1],
-            e120[-1]
-        )
+    price = candles[-1]["close"]
 
-        lowest_ema = min(
-            e20[-1],
-            e60[-1],
-            e120[-1]
-        )
+    e20 = indicators["ema20"][-1]
+    e60 = indicators["ema60"][-1]
+    e120 = indicators["ema120"][-1]
 
-        prior_highest_ema = max(
-            e20[-2],
-            e60[-2],
-            e120[-2]
-        )
+    if any(
+        value is None
+        for value in (e20, e60, e120)
+    ):
 
-        prior_lowest_ema = min(
-            e20[-2],
-            e60[-2],
-            e120[-2]
-        )
+        return None
 
-        long_boundary = max(
-            zone_high,
-            highest_ema
-        )
-
-        short_boundary = min(
-            zone_low,
-            lowest_ema
-        )
-
-        prior_long_boundary = max(
-            zone_high,
-            prior_highest_ema
-        )
-
-        prior_short_boundary = min(
-            zone_low,
-            prior_lowest_ema
-        )
-
-        no_previous_long_break = all(
-            c["close"] <= zone_high
-            for c in candles[
-                compression["end_index"] + 1:-1
-            ]
-        )
-
-        no_previous_short_break = all(
-            c["close"] >= zone_low
-            for c in candles[
-                compression["end_index"] + 1:-1
-            ]
-        )
-
-        expanding = (
-            spread is not None
-            and spread > compression["spread"]
-        )
-
-        if (
-            price > long_boundary
-            and previous["close"] <= prior_long_boundary
-            and no_previous_long_break
-            and e20[-1] > e20[-2]
-            and expanding
-            and last["close"] > last["open"]
-        ):
-
-            direction = "LONG"
-            strategy = "A"
-            reason = "EMA均线密集放量向上突破"
-
-        elif (
-            price < short_boundary
-            and previous["close"] >= prior_short_boundary
-            and no_previous_short_break
-            and e20[-1] < e20[-2]
-            and expanding
-            and last["close"] < last["open"]
-        ):
-
-            direction = "SHORT"
-            strategy = "A"
-            reason = "EMA均线密集放量向下突破"
-
-    # =========================
-    # B: FIRST EMA20 RETEST
-    # =========================
-
-    def long_retest(i):
-
-        return (
-            e20[i] is not None
-            and e60[i] is not None
-            and e120[i] is not None
-            and e20[i] > e60[i] > e120[i]
-            and candles[i]["low"] <= e20[i]
-            and candles[i]["close"] >= e20[i]
-        )
-
-    def short_retest(i):
-
-        return (
-            e20[i] is not None
-            and e60[i] is not None
-            and e120[i] is not None
-            and e20[i] < e60[i] < e120[i]
-            and candles[i]["high"] >= e20[i]
-            and candles[i]["close"] <= e20[i]
-        )
-
-    recent_long = [
-        i for i in range(
-            len(candles) - 10,
-            len(candles)
-        )
-        if long_retest(i)
+    previous = candles[
+        -C_BREAKOUT_LOOKBACK - 1:-1
     ]
-
-    recent_short = [
-        i for i in range(
-            len(candles) - 10,
-            len(candles)
-        )
-        if short_retest(i)
-    ]
-
-    first_long = (
-        len(recent_long) == 1
-        and recent_long[0] == len(candles) - 1
-    )
-
-    first_short = (
-        len(recent_short) == 1
-        and recent_short[0] == len(candles) - 1
-    )
-
-    if direction is None:
-
-        if (
-            uptrend
-            and first_long
-            and price > previous["close"]
-        ):
-
-            direction = "LONG"
-            strategy = "B"
-            reason = "第一次回踩EMA20"
-
-        elif (
-            downtrend
-            and first_short
-            and price < previous["close"]
-        ):
-
-            direction = "SHORT"
-            strategy = "B"
-            reason = "第一次反抽EMA20"
-
-    # =========================
-    # C: BOS BREAKOUT
-    # =========================
 
     prior_high = max(
         c["high"]
-        for c in candles[-21:-1]
+        for c in previous
     )
 
     prior_low = min(
         c["low"]
-        for c in candles[-21:-1]
+        for c in previous
     )
 
-    if direction is None:
+    if (
+        e20 > e60 > e120
+        and price > prior_high
+    ):
 
-        if (
-            uptrend
-            and price > prior_high
-            and previous["close"] <= prior_high
-        ):
+        return {
+            "strategy": "C",
+            "direction": "LONG",
+            "reason":
+                "20根K线向上结构突破",
+            "entry": price,
+            "stop": min(
+                c["low"]
+                for c in candles[-5:]
+            ),
+            "compression": None
+        }
 
-            direction = "LONG"
-            strategy = "C"
-            reason = "20根K线向上突破"
+    if (
+        e20 < e60 < e120
+        and price < prior_low
+    ):
 
-        elif (
-            downtrend
-            and price < prior_low
-            and previous["close"] >= prior_low
-        ):
+        return {
+            "strategy": "C",
+            "direction": "SHORT",
+            "reason":
+                "20根K线向下结构突破",
+            "entry": price,
+            "stop": max(
+                c["high"]
+                for c in candles[-5:]
+            ),
+            "compression": None
+        }
 
-            direction = "SHORT"
-            strategy = "C"
-            reason = "20根K线向下突破"
+    return None
 
-    if direction is None:
 
-        print("DECISION: NO SIGNAL")
+# =========================
+# HISTORICAL MA ZONE
+# ADVISORY TARGET
+# =========================
+
+def find_previous_ma_target(
+    candles,
+    indicators,
+    setup,
+    atr
+):
+
+    zones = find_compression_zones(
+        candles[:-1],
+        {
+            key: values[:-1]
+            for key, values
+            in indicators.items()
+        }
+    )
+
+    current_zone = setup.get(
+        "compression"
+    )
+
+    entry = setup["entry"]
+
+    direction = setup["direction"]
+
+    candidates = []
+
+    for zone in zones:
+
+        if current_zone is not None:
+
+            if (
+                zone["end_index"]
+                >= current_zone["start_index"]
+            ):
+
+                continue
+
+        if direction == "LONG":
+
+            target = (
+                zone["low"]
+                - STOP_BUFFER_ATR * atr
+            )
+
+            if target > entry:
+
+                candidates.append(target)
+
+        else:
+
+            target = (
+                zone["high"]
+                + STOP_BUFFER_ATR * atr
+            )
+
+            if 0 < target < entry:
+
+                candidates.append(target)
+
+    if not candidates:
 
         return None
 
-    # =========================
-    # ABC RISK PLAN
-    # =========================
+    if direction == "LONG":
+
+        return min(candidates)
+
+    return max(candidates)
+
+
+# =========================
+# V3.5 ABC RISK PLAN
+# =========================
+
+def build_abc_signal(
+    symbol,
+    candles,
+    indicators,
+    setup,
+    volume_ratio,
+    atr
+):
+
+    if setup is None:
+
+        return None
+
+    strategy = setup["strategy"]
+
+    direction = setup["direction"]
+
+    entry = setup["entry"]
+
+    stop = setup["stop"]
+
+    if not all(
+        math.isfinite(v)
+        and v > 0
+        for v in (
+            entry,
+            stop,
+            atr
+        )
+    ):
+
+        print("INVALID ABC PRICES")
+
+        return None
 
     if direction == "LONG":
 
-        stop = min(
-            c["low"]
-            for c in candles[-5:]
-        )
+        if stop >= entry:
 
-        if not 0 < stop < price:
+            return None
+
+    elif direction == "SHORT":
+
+        if stop <= entry:
 
             return None
 
     else:
 
-        stop = max(
-            c["high"]
-            for c in candles[-5:]
+        return None
+
+    required_rr = {
+        "A": A_MIN_RR,
+        "B": B_MIN_RR,
+        "C": C_MIN_RR
+    }[strategy]
+
+    stop_distance = abs(
+        entry - stop
+    )
+
+    cost_distance = entry * (
+        ENTRY_FEE
+        + EXIT_FEE
+        + 2 * SLIPPAGE
+    )
+
+    execution_warning = None
+
+    if stop_distance < cost_distance:
+
+        execution_warning = (
+            "止损距离小于预计交易成本"
         )
 
-        if stop <= price:
+    if stop_distance < atr:
 
-            return None
+        print(
+            "ABC WARNING: STOP BELOW 1 ATR"
+        )
 
     try:
 
         plan = build_risk_plan(
-            entry=price,
+            entry=entry,
             stop=stop,
             direction=direction,
-            risk_budget=MAX_RISK,
-            max_notional=CAPITAL * MAX_LEVERAGE,
-            required_rr=MIN_RR
+            risk_budget=ABC_RESEARCH_RISK,
+            max_notional=CAPITAL,
+            required_rr=required_rr
         )
 
     except ValueError as error:
 
         print(
-            "RISK PLAN REJECTED:",
+            "ABC RISK PLAN REJECTED:",
             str(error)
         )
 
@@ -771,44 +1342,226 @@ def analyze_abc(symbol, candles):
 
     if (
         plan["notional"] < 5
-        or plan["net_rr"] < MIN_RR - 1e-9
+        or plan["net_rr"]
+        < required_rr - 1e-9
     ):
 
-        print("DECISION: REJECTED")
-
         return None
+
+    ma_target = find_previous_ma_target(
+        candles,
+        indicators,
+        setup,
+        atr
+    )
+
+    last = candles[-1]
 
     signal = {
         "version": VERSION,
         "symbol": symbol,
         "strategy": strategy,
-        "reason": reason,
+        "reason": setup["reason"],
         "direction": direction,
-        "entry": price,
+        "entry": entry,
         "stop": stop,
         "target": plan["target"],
         "quantity": plan["quantity"],
         "notional": plan["notional"],
-        "estimated_loss": plan["estimated_loss"],
-        "estimated_cost": plan["estimated_cost"],
+        "estimated_loss":
+            plan["estimated_loss"],
+        "estimated_cost":
+            plan["estimated_cost"],
         "net_profit": plan["net_profit"],
         "net_rr": plan["net_rr"],
+        "required_rr": required_rr,
         "volume_ratio": volume_ratio,
-        "ema_spread": spread,
-        "compression": compression,
-        "candle_time": last["time"] + CANDLE_MS,
+        "volume_filter_mode": (
+            "REQUIRED"
+            if strategy == "C"
+            else "ADVISORY"
+        ),
+        "ema_spread": ma_spread(
+            candles,
+            indicators,
+            len(candles) - 1
+        ),
+        "compression":
+            setup.get("compression"),
+        "market_atr": atr,
+        "previous_ma_target": ma_target,
+        "execution_warning":
+            execution_warning,
+        "research_only": True,
+        "candle_time":
+            last["time"] + CANDLE_MS,
         "timeframe": "15m",
         "max_age_ms": CANDLE_MS,
         "signal_id": (
-            f"{symbol}-{last['time']}-{direction}"
+            f"{symbol}-V35-"
+            f"{strategy}-"
+            f"{last['time']}-"
+            f"{direction}"
         )
     }
 
-    print("DECISION: CANDIDATE SIGNAL")
-    print("STRATEGY:", strategy)
-    print("SIGNAL ID:", signal["signal_id"])
+    print(
+        "ABC RESEARCH CANDIDATE:",
+        strategy,
+        direction
+    )
+
+    print("ENTRY:", entry)
+    print("STOP:", stop)
+    print("TARGET:", plan["target"])
+    print("NET RR:", plan["net_rr"])
+    print("VOLUME RATIO:", volume_ratio)
+    print("PREVIOUS MA TARGET:", ma_target)
 
     return signal
+
+
+# =========================
+# ABC RESEARCH ENGINE
+# =========================
+
+def analyze_abc_all(symbol, candles):
+
+    if len(candles) < 150:
+
+        return []
+
+    indicators = calculate_dual_ma(
+        candles
+    )
+
+    atr_values = atr_series(
+        candles
+    )
+
+    atr = atr_values[-1]
+
+    if atr is None or atr <= 0:
+
+        return []
+
+    last = candles[-1]
+
+    volume_average = (
+        sum(
+            c["volume"]
+            for c in candles[-21:-1]
+        ) / 20
+    )
+
+    volume_ratio = (
+        last["volume"] / volume_average
+        if volume_average > 0
+        else 0.0
+    )
+
+    print(f"\nSYMBOL: {symbol}")
+
+    print("VERSION:", VERSION)
+
+    print("CLOSE:", last["close"])
+
+    for key, values in indicators.items():
+
+        print(
+            key.upper(),
+            values[-1]
+        )
+
+    print(
+        "SIX MA SPREAD:",
+        ma_spread(
+            candles,
+            indicators,
+            len(candles) - 1
+        )
+    )
+
+    print(
+        "DUAL MA TREND:",
+        dual_trend(
+            indicators,
+            len(candles) - 1
+        )
+    )
+
+    print(
+        "VOLUME RATIO:",
+        round(volume_ratio, 3)
+    )
+
+    a_setup, b_setup, zone = (
+        find_dual_ma_setups(
+            candles,
+            indicators,
+            atr_values
+        )
+    )
+
+    print(
+        "COMPRESSION ZONE:",
+        zone
+    )
+
+    c_setup = find_bos_setup(
+        candles,
+        indicators,
+        volume_ratio
+    )
+
+    results = []
+
+    for setup in (
+        a_setup,
+        b_setup,
+        c_setup
+    ):
+
+        signal = build_abc_signal(
+            symbol,
+            candles,
+            indicators,
+            setup,
+            volume_ratio,
+            atr
+        )
+
+        if signal is not None:
+
+            results.append(signal)
+
+    print(
+        "ABC RAW CANDIDATES:",
+        len(results)
+    )
+
+    if not results:
+
+        print("DECISION: NO ABC SIGNAL")
+
+    return results
+
+
+def analyze_abc(symbol, candles):
+
+    signals = analyze_abc_all(
+        symbol,
+        candles
+    )
+
+    if not signals:
+
+        return None
+
+    return signals[0]
+
+
+ABC_ANALYZE_SIGNAL = analyze_abc
 
 
 # =========================
@@ -834,7 +1587,9 @@ def orb_session_status():
 
     now = datetime.now(NY_TZ)
 
-    minutes = now.hour * 60 + now.minute
+    minutes = (
+        now.hour * 60 + now.minute
+    )
 
     if now.weekday() >= 5:
 
@@ -871,18 +1626,22 @@ def orb_session():
     )
 
     range_end = (
-        session_open + timedelta(minutes=5)
+        session_open
+        + timedelta(minutes=5)
     )
 
     session_end = (
-        session_open + timedelta(minutes=90)
+        session_open
+        + timedelta(minutes=90)
     )
 
     if now_ny.weekday() >= 5:
 
         return None
 
-    if not range_end <= now_ny < session_end:
+    if not (
+        range_end <= now_ny < session_end
+    ):
 
         return None
 
@@ -897,10 +1656,14 @@ def orb_session():
 # PREVIOUS SESSION LEVELS
 # =========================
 
-def get_previous_ny_levels(symbol, session):
+def get_previous_ny_levels(
+    symbol,
+    session
+):
 
     previous_day = (
-        session["open"] - timedelta(days=1)
+        session["open"]
+        - timedelta(days=1)
     )
 
     while previous_day.weekday() >= 5:
@@ -922,11 +1685,13 @@ def get_previous_ny_levels(symbol, session):
     )
 
     start_ms = int(
-        previous_open.timestamp() * 1000
+        previous_open.timestamp()
+        * 1000
     )
 
     end_ms = int(
-        previous_close.timestamp() * 1000
+        previous_close.timestamp()
+        * 1000
     )
 
     params = {
@@ -1024,7 +1789,7 @@ def confirmation_volume_ratio(
 
 
 # =========================
-# ORB SIGNAL REVALIDATION
+# ORB REVALIDATION
 # =========================
 
 def revalidate_orb_setup(
@@ -1085,7 +1850,9 @@ def analyze_orb(symbol):
 
         return None
 
-    print(f"\nORB V{VERSION} SCAN: {symbol}")
+    print(
+        f"\nORB V{VERSION} SCAN: {symbol}"
+    )
 
     print(
         "NEW YORK:",
@@ -1098,15 +1865,18 @@ def analyze_orb(symbol):
     )
 
     opening_ms = int(
-        session["open"].timestamp() * 1000
+        session["open"].timestamp()
+        * 1000
     )
 
     range_end_ms = int(
-        session["range_end"].timestamp() * 1000
+        session["range_end"].timestamp()
+        * 1000
     )
 
     session_end_ms = int(
-        session["end"].timestamp() * 1000
+        session["end"].timestamp()
+        * 1000
     )
 
     candles_1m = get_multi_candles(
@@ -1128,7 +1898,8 @@ def analyze_orb(symbol):
     session_candles = [
         c for c in candles_1m
         if range_end_ms <= c["time"]
-        and c["time"] + 60000 <= session_end_ms
+        and c["time"] + 60000
+        <= session_end_ms
     ]
 
     if len(session_candles) < 2:
@@ -1162,7 +1933,10 @@ def analyze_orb(symbol):
 
     print(
         "FALSE BREAKOUTS:",
-        setup.get("false_breakouts", 0)
+        setup.get(
+            "false_breakouts",
+            0
+        )
     )
 
     if setup["status"] != "CONFIRMED":
@@ -1203,9 +1977,7 @@ def analyze_orb(symbol):
 
         return None
 
-    # =========================
-    # RISK PLAN
-    # =========================
+    # ORB risk plan unchanged.
 
     plan = build_orb_plan(
         setup=setup,
@@ -1240,9 +2012,7 @@ def analyze_orb(symbol):
 
         return None
 
-    # =========================
-    # VOLUME: ADVISORY ONLY
-    # =========================
+    # Volume remains advisory.
 
     volume_ratio = confirmation_volume_ratio(
         candles_1m,
@@ -1264,9 +2034,7 @@ def analyze_orb(symbol):
             "ORB WARNING: LOW VOLUME"
         )
 
-    # =========================
-    # PDH / PDL: OPTIONAL
-    # =========================
+    # PDH / PDL.
 
     pdh = None
     pdl = None
@@ -1279,6 +2047,7 @@ def analyze_orb(symbol):
         )
 
         pdh = levels["pdh"]
+
         pdl = levels["pdl"]
 
     except Exception as error:
@@ -1289,9 +2058,7 @@ def analyze_orb(symbol):
             str(error)
         )
 
-    # =========================
-    # RECHECK SIGNAL AFTER API
-    # =========================
+    # Recheck signal after API.
 
     if orb_session() is None:
 
@@ -1311,11 +2078,9 @@ def analyze_orb(symbol):
 
         return None
 
-    # Refresh closed candles if another
-    # minute has completed during analysis.
-
     latest_close_time = (
-        candles_1m[-1]["time"] + 60000
+        candles_1m[-1]["time"]
+        + 60000
     )
 
     if current_ms() >= latest_close_time + 60000:
@@ -1359,10 +2124,6 @@ def analyze_orb(symbol):
         else "ORB向下突破反抽及价格行为确认"
     )
 
-    # =========================
-    # SIGNAL
-    # =========================
-
     signal = {
         "version": VERSION,
         "symbol": symbol,
@@ -1374,9 +2135,12 @@ def analyze_orb(symbol):
         "target": plan["target"],
         "quantity": plan["quantity"],
         "notional": plan["notional"],
-        "estimated_loss": plan["estimated_loss"],
-        "estimated_cost": plan["estimated_cost"],
-        "net_profit": plan["net_profit"],
+        "estimated_loss":
+            plan["estimated_loss"],
+        "estimated_cost":
+            plan["estimated_cost"],
+        "net_profit":
+            plan["net_profit"],
         "net_rr": plan["net_rr"],
         "volume_ratio": volume_ratio,
         "volume_filter_mode": "ADVISORY",
@@ -1389,8 +2153,10 @@ def analyze_orb(symbol):
         "orb_low": orb_low,
         "pdh": pdh,
         "pdl": pdl,
-        "breakout_time": setup["breakout_time"],
-        "false_breakouts": setup["false_breakouts"],
+        "breakout_time":
+            setup["breakout_time"],
+        "false_breakouts":
+            setup["false_breakouts"],
         "signal_id": (
             f"{symbol}-ORB-"
             f"{session['open'].date()}-"
@@ -1403,9 +2169,14 @@ def analyze_orb(symbol):
     print("DIRECTION:", direction)
     print("ENTRY:", signal["entry"])
     print("STOP:", signal["stop"])
-    print("REFERENCE TARGET:", signal["target"])
-    print("REFERENCE NET RR:", signal["net_rr"])
-
+    print(
+        "REFERENCE TARGET:",
+        signal["target"]
+    )
+    print(
+        "REFERENCE NET RR:",
+        signal["net_rr"]
+    )
     print(
         "SIGNAL AGE MS:",
         current_ms() - candle_time
@@ -1415,86 +2186,89 @@ def analyze_orb(symbol):
 
 
 # =========================
-# COMBINED SIGNAL ENGINE
+# ORB MARKET FILTER
 # =========================
 
-ABC_ANALYZE_SIGNAL = analyze_abc
-
-
-def analyze_signal(symbol, candles):
+def analyze_filtered_orb(
+    symbol,
+    candles
+):
 
     set_orb_status(
         symbol,
         orb_session_status()
     )
 
-    # Strategy D receives priority
-    # during the New York session.
+    if orb_session() is None:
 
-    if orb_session() is not None:
+        return None
 
-        try:
+    try:
 
-            orb_signal = analyze_orb(symbol)
+        orb_signal = analyze_orb(
+            symbol
+        )
 
-            if orb_signal is not None:
+        if orb_signal is None:
 
-                market_candles = [
-                    c for c in candles
-                    if c["time"] + CANDLE_MS
-                    <= orb_signal["candle_time"]
-                ]
+            return None
 
-                filtered = apply_market_filter(
-                    orb_signal,
-                    market_candles
-                )
+        market_candles = [
+            c for c in candles
+            if c["time"] + CANDLE_MS
+            <= orb_signal["candle_time"]
+        ]
 
-                if (
-                    filtered is not None
-                    and orb_session() is not None
-                    and orb_signal_is_fresh(
-                        filtered["candle_time"]
-                    )
-                ):
+        filtered = apply_market_filter(
+            orb_signal,
+            market_candles
+        )
 
-                    set_orb_status(
-                        symbol,
-                        "发现策略D候选信号"
-                    )
-
-                    return filtered
-
-                set_orb_status(
-                    symbol,
-                    "ORB FILTERED OR EXPIRED"
-                )
-
-        except Exception as error:
+        if (
+            filtered is not None
+            and orb_session() is not None
+            and orb_signal_is_fresh(
+                filtered["candle_time"]
+            )
+        ):
 
             set_orb_status(
                 symbol,
-                "检测失败，行情接口或数据异常"
+                "发现策略D候选信号"
             )
 
-            print(
-                "ORB SCAN FAILED:",
-                symbol,
-                type(error).__name__,
-                str(error)
-            )
+            return filtered
 
-    # If D has no valid signal,
-    # continue checking A/B/C.
+        set_orb_status(
+            symbol,
+            "ORB FILTERED OR EXPIRED"
+        )
 
-    signal = ABC_ANALYZE_SIGNAL(
-        symbol,
-        candles
-    )
+    except Exception as error:
 
-    if signal is None:
+        set_orb_status(
+            symbol,
+            "检测失败，行情接口或数据异常"
+        )
 
-        return None
+        print(
+            "ORB SCAN FAILED:",
+            symbol,
+            type(error).__name__,
+            str(error)
+        )
+
+    return None
+
+
+# =========================
+# ABC MARKET SPACE RESEARCH
+# =========================
+
+def annotate_abc_market_space(
+    signal,
+    candles
+):
 
     market_candles = [
         c for c in candles
@@ -1502,10 +2276,132 @@ def analyze_signal(symbol, candles):
         <= signal["candle_time"]
     ]
 
-    return apply_market_filter(
-        signal,
-        market_candles
+    result = dict(signal)
+
+    try:
+
+        filtered = apply_market_filter(
+            dict(signal),
+            market_candles
+        )
+
+        if filtered is None:
+
+            result["legacy_market_status"] = (
+                "REJECTED"
+            )
+
+        else:
+
+            result["legacy_market_status"] = (
+                "PASSED"
+            )
+
+            result["legacy_market_target"] = (
+                filtered.get("market_target")
+            )
+
+            result["legacy_market_rr"] = (
+                filtered.get("market_rr")
+            )
+
+    except Exception as error:
+
+        result["legacy_market_status"] = (
+            "UNAVAILABLE"
+        )
+
+        print(
+            "ABC MARKET REFERENCE FAILED:",
+            type(error).__name__,
+            str(error)
+        )
+
+    return result
+
+
+# =========================
+# EXECUTION COMPATIBILITY
+# =========================
+
+def analyze_signal(symbol, candles):
+
+    # Existing trader.py imports this function.
+    # Experimental ABC signals must not be
+    # returned to the legacy order engine.
+
+    orb_signal = analyze_filtered_orb(
+        symbol,
+        candles
     )
+
+    if orb_signal is not None:
+
+        return orb_signal
+
+    abc_signals = analyze_abc_all(
+        symbol,
+        candles
+    )
+
+    for signal in abc_signals:
+
+        annotated = annotate_abc_market_space(
+            signal,
+            candles
+        )
+
+        print(
+            "ABC RESEARCH SIGNAL:",
+            json.dumps(
+                annotated,
+                ensure_ascii=False
+            )
+        )
+
+    print(
+        "ABC RESEARCH ONLY: "
+        "NO ABC EXECUTION SIGNAL"
+    )
+
+    return None
+
+
+# =========================
+# MONITOR RESEARCH ENGINE
+# =========================
+
+def analyze_monitor_signals(
+    symbol,
+    candles
+):
+
+    results = []
+
+    orb_signal = analyze_filtered_orb(
+        symbol,
+        candles
+    )
+
+    if orb_signal is not None:
+
+        results.append(orb_signal)
+
+    abc_signals = analyze_abc_all(
+        symbol,
+        candles
+    )
+
+    for signal in abc_signals:
+
+        annotated = annotate_abc_market_space(
+            signal,
+            candles
+        )
+
+        results.append(annotated)
+
+    return results
 
 
 # =========================
@@ -1538,15 +2434,19 @@ def format_signal(signal):
         else "做空 SHORT"
     )
 
-    is_orb = signal["strategy"] == "D"
+    is_orb = (
+        signal["strategy"] == "D"
+    )
 
     strategy_name = (
         "ORB 1m"
         if is_orb
-        else "15m"
+        else "双均线研究 15m"
     )
 
-    spread = signal.get("ema_spread")
+    spread = signal.get(
+        "ema_spread"
+    )
 
     spread_text = (
         f"{spread * 100:.4f}%"
@@ -1555,7 +2455,8 @@ def format_signal(signal):
     )
 
     message = (
-        f"📊 Bitget {strategy_name} 策略 V{VERSION}\n\n"
+        f"📊 Bitget {strategy_name} "
+        f"V{VERSION}\n\n"
         f"币种：{signal['symbol']}\n"
         f"策略：{signal['strategy']}\n"
         f"方向：{direction_text}\n"
@@ -1616,7 +2517,7 @@ def format_signal(signal):
 
         message += (
             "\n===== 市场空间参考 =====\n"
-            f"市场结构目标："
+            "市场结构目标："
             f"{format_optional_price(signal.get('market_reference_target'))}\n"
             f"结构参考盈亏比：{reference_text}\n"
             "市场空间模式：ADVISORY\n"
@@ -1638,25 +2539,74 @@ def format_signal(signal):
     else:
 
         message += (
-            f"均线距离：{spread_text}\n"
-            f"参考止盈：{signal['target']:.6f}\n"
+            "\n===== ABC V3.5研究 =====\n"
+            "状态：仅记录候选，不自动开仓\n"
+            f"六均线距离：{spread_text}\n"
+            f"固定赔率参考止盈：{signal['target']:.6f}\n"
             f"预计净利润：{signal['net_profit']:.2f} U\n"
             f"预计净盈亏比：1:{signal['net_rr']:.2f}\n"
+            f"ATR：{signal['market_atr']:.6f}\n"
         )
 
-        if "market_rr" in signal:
+        if signal["strategy"] == "C":
 
             message += (
-                "\n===== 市场盈利空间 =====\n"
-                f"关键支撑/阻力："
-                f"{signal['market_obstacle']:.6f}\n"
-                f"市场参考目标："
-                f"{signal['market_target']:.6f}\n"
-                f"市场净盈亏比："
-                f"1:{signal['market_rr']:.2f}\n"
-                f"ATR：{signal['market_atr']:.6f}\n"
-                "市场空间检查：通过\n"
+                "成交量：保留原C策略过滤\n"
             )
+
+        else:
+
+            message += (
+                "成交量：仅参考\n"
+            )
+
+        compression = signal.get(
+            "compression"
+        )
+
+        if compression is not None:
+
+            message += (
+                "\n===== 均线密集区 =====\n"
+                f"上边界：{compression['high']:.6f}\n"
+                f"下边界：{compression['low']:.6f}\n"
+                f"密集K线数：{compression['bars']}\n"
+            )
+
+        message += (
+            "\n===== 历史盈利空间 =====\n"
+            "历史均线密集目标："
+            f"{format_optional_price(signal.get('previous_ma_target'))}\n"
+            "旧市场空间检查："
+            f"{signal.get('legacy_market_status', 'N/A')}\n"
+            "旧结构参考目标："
+            f"{format_optional_price(signal.get('legacy_market_target'))}\n"
+        )
+
+        legacy_rr = signal.get(
+            "legacy_market_rr"
+        )
+
+        if legacy_rr is not None:
+
+            message += (
+                f"旧结构参考RR：{legacy_rr:.2f}R\n"
+            )
+
+        if signal.get(
+            "execution_warning"
+        ):
+
+            message += (
+                "\n⚠️ "
+                + signal["execution_warning"]
+                + "\n"
+            )
+
+        message += (
+            "\n固定赔率为理论目标，"
+            "不代表市场一定具备对应空间。\n"
+        )
 
     message += (
         "\n===== 风险限制 =====\n"
@@ -1728,9 +2678,17 @@ def main():
 
         symbols = SYMBOLS
 
-    print("STRATEGY VERSION:", VERSION)
+    print(
+        "STRATEGY VERSION:",
+        VERSION
+    )
+
     print("MODE:", mode)
     print("SYMBOLS:", symbols)
+    print(
+        "ABC RESEARCH ONLY:",
+        ABC_RESEARCH_ONLY
+    )
 
     failures = []
 
@@ -1738,35 +2696,39 @@ def main():
 
         try:
 
-            candles = get_candles(symbol)
+            candles = get_candles(
+                symbol
+            )
 
             print(
                 f"DATA SUCCESS: {symbol}, "
                 f"{len(candles)} closed candles"
             )
 
-            signal = analyze_signal(
+            signals = analyze_monitor_signals(
                 symbol,
                 candles
             )
 
-            if signal:
+            if signals:
 
-                message = format_signal(
-                    signal
-                )
+                for signal in signals:
 
-                if mode == "recheck":
-
-                    message = (
-                        "🔄 重新检测结果\n\n"
-                        + message
+                    message = format_signal(
+                        signal
                     )
 
-                send_telegram(
-                    symbol,
-                    message
-                )
+                    if mode == "recheck":
+
+                        message = (
+                            "🔄 重新检测结果\n\n"
+                            + message
+                        )
+
+                    send_telegram(
+                        symbol,
+                        message
+                    )
 
             elif mode == "recheck":
 
@@ -1780,7 +2742,8 @@ def main():
 
                 candle_time = datetime.fromtimestamp(
                     (
-                        last["time"] + CANDLE_MS
+                        last["time"]
+                        + CANDLE_MS
                     ) / 1000,
                     timezone.utc
                 ).strftime(
@@ -1797,10 +2760,11 @@ def main():
                     "❌ 当前没有符合策略的候选信号。\n"
                     "继续等待。\n\n"
                     "已检测：\n"
-                    "A. 均线密集突破\n"
-                    "B. 首次EMA20回踩\n"
-                    "C. BOS结构突破\n"
+                    "A. 六均线密集突破站稳\n"
+                    "B. 密集突破后首次回踩20均线\n"
+                    "C. 20根K线结构突破\n"
                     "D. 纽约开盘区间突破（ORB）\n\n"
+                    "ABC状态：研究模式\n"
                     f"策略D状态：{get_orb_status(symbol)}"
                 )
 
