@@ -643,11 +643,16 @@ def build_order(signal, snapshot, risk_budget):
                 upward=is_long
             )
 
+        
         target = number(target_text)
 
-        if strategy != "D":
+        if strategy == "C" or (
+            strategy in ("A", "B")
+            and signal.get("market_space_mode") != "ADVISORY"
+        ):
 
             if "market_target" not in signal:
+
                 raise RuntimeError(
                     "Missing market profit space validation"
                 )
@@ -703,10 +708,24 @@ def build_order(signal, snapshot, risk_budget):
             "Rounded RR below strategy minimum"
         )
 
-    quantity = min(
-        plan["quantity"],
-        number(signal["quantity"])
-    )
+   
+    if (
+        strategy in ("A", "B", "C")
+        and signal.get("execution_allowed") is True
+        and signal.get("research_only") is False
+    ):
+
+        quantity = plan["quantity"]
+
+        print("ABC EXECUTION RISK BUDGET:", risk_budget)
+
+    else:
+
+        quantity = min(
+            plan["quantity"],
+            number(signal["quantity"])
+        )
+
 
     max_order_size = spec.get("max_order_size")
 
