@@ -1371,13 +1371,20 @@ class TraderTests(unittest.TestCase):
 # V3.5 SAFETY TEST UPDATE
 # =========================
 
+
 class TraderTestsV35(TraderTests):
+
+    def setUp(self):
+
+        super().setUp()
+
         telegram_patch = patch(
             "trader.send_telegram"
         )
 
         telegram_patch.start()
         self.addCleanup(telegram_patch.stop)
+
 
     def make_dynamic_record(self):
 
