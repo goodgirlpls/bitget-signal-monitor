@@ -594,50 +594,92 @@ class TraderTests(unittest.TestCase):
                 )
 
 
+    
     def test_partial_tp_quantity(self):
+
+        count = 0
 
         for symbol in trader.SYMBOLS:
 
             for direction in ("LONG", "SHORT"):
 
-                with self.subTest(
-                    symbol=symbol,
-                    direction=direction
-                ):
+                for strategy in ("A", "B", "C", "D"):
 
-                    order = self.build_test_order(
+                    with self.subTest(
                         symbol=symbol,
-                        direction=direction
-                    )
+                        direction=direction,
+                        strategy=strategy
+                    ):
 
-                    size = Decimal(order["size"])
-                    tp1 = Decimal(order["target_size"])
+                        order = self.build_test_order(
+                            symbol=symbol,
+                            direction=direction,
+                            strategy=strategy
+                        )
 
-                    step = Decimal(
-                        self.contracts[symbol]["size_step"]
-                    )
+                        size = Decimal(order["size"])
+                        tp1 = Decimal(order["target_size"])
 
-                    minimum = Decimal(
-                        self.contracts[symbol]["min_size"]
-                    )
+                        step = Decimal(
+                            self.contracts[symbol]["size_step"]
+                        )
 
-                    self.assertGreaterEqual(tp1, minimum)
-                    self.assertGreaterEqual(size - tp1, minimum)
+                        minimum = Decimal(
+                            self.contracts[symbol]["min_size"]
+                        )
 
-                    self.assertEqual(
-                        tp1 % step,
-                        Decimal("0")
-                    )
+                        self.assertGreaterEqual(size, minimum)
+                        self.assertGreaterEqual(tp1, minimum)
 
-                    self.assertLessEqual(
-                        tp1,
-                        size * Decimal("0.5")
-                    )
+                        self.assertEqual(
+                            tp1 % step,
+                            Decimal("0")
+                        )
 
-                    self.assertLess(
-                        size * Decimal("0.5") - tp1,
-                        step
-                    )
+                        if strategy in ("A", "B"):
+
+                            self.assertEqual(tp1, size)
+
+                            self.assertEqual(
+                                size - tp1,
+                                Decimal("0")
+                            )
+
+                            self.assertGreaterEqual(
+                                order["net_rr"] + 1e-8,
+                                3.0
+                            )
+
+                        else:
+
+                            self.assertGreaterEqual(
+                                size - tp1,
+                                minimum
+                            )
+
+                            self.assertLessEqual(
+                                tp1,
+                                size * Decimal("0.5")
+                            )
+
+                            self.assertLess(
+                                size * Decimal("0.5") - tp1,
+                                step
+                            )
+
+                        count += 1
+
+                        print(
+                            symbol,
+                            direction,
+                            strategy,
+                            "TP QUANTITY TEST PASSED"
+                        )
+
+        self.assertEqual(count, 24)
+
+        print("ALL 24 TP QUANTITY CASES PASSED")
+
 
 
     def test_breakeven_requires_tp1_fill(self):
