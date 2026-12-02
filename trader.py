@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 from monitor import (
     get_candles,
+    get_multi_candles,
     analyze_signal,
     SYMBOLS,
     CAPITAL,
@@ -29,6 +30,10 @@ from risk import (
     SLIPPAGE,
     MIN_RR,
     ORB_MIN_RR,
+    ORB_BREAKEVEN_R,
+    ORB_TP1_R,
+    ORB_TP1_RATIO,
+    ORB_TRAIL_START_R,
     build_risk_plan,
     risk_per_unit,
     profit_per_unit,
@@ -54,7 +59,10 @@ from position_manager import (
     TRAIL_START_R,
     calculate_breakeven,
     calculate_position_targets,
-    calculate_trailing_stop
+    calculate_trailing_stop,
+    calculate_current_r,
+    price_reached,
+    improve_stop
 )
 from protection import (
     verify_protection,
@@ -76,9 +84,8 @@ STRATEGY_MAX_AGE = {
     "A": 900000,
     "B": 900000,
     "C": 900000,
-    "D": 60000
+    "D": 120000
 }
-
 STRATEGY_MIN_RR = {
     "A": MIN_RR,
     "B": MIN_RR,
@@ -333,30 +340,40 @@ def open_position_risk(snapshot):
 
         status = record.get("status")
 
-        if status == "ACTIVE":
-
-            target_size = number(
-                record["tp1_size"]
+        if status not in (
+            "ACTIVE",
+            "BREAKEVEN",
+            "TRAILING"
+        ):
+            raise RuntimeError(
+                f"Unresolved position state: {key}"
             )
 
-        elif status in ("BREAKEVEN", "TRAILING"):
+        tp1_completed = record.get(
+            "tp1_completed", False
+        )
 
-            if not record.get("tp1_completed"):
-                raise RuntimeError(
-                    "TP1 state inconsistent"
-                )
+        breakeven_activated = record.get(
+            "breakeven_activated", False
+        )
 
-            if not record.get("breakeven_activated"):
+        if status in ("BREAKEVEN", "TRAILING"):
+            if not breakeven_activated:
                 raise RuntimeError(
                     "Breakeven state inconsistent"
                 )
 
+        if status == "TRAILING":
+            if not tp1_completed:
+                raise RuntimeError(
+                    "TP1 state inconsistent"
+                )
+
+        if tp1_completed:
             target_size = 0.0
-
         else:
-
-            raise RuntimeError(
-                f"Unresolved position state: {key}"
+            target_size = number(
+                record["tp1_size"]
             )
 
         expected = {
@@ -569,15 +586,27 @@ def build_order(signal, snapshot, risk_budget):
         
         if strategy == "D":
 
-            if "orb_selected_target" not in signal:
-                raise RuntimeError(
-                    "Missing ORB selected target"
-                )
+            orb_target = calculate_target(
+                price,
+                stop,
+                direction,
+                ORB_TP1_R
+            )
 
             target_text = round_step(
-                signal["orb_selected_target"],
+                orb_target,
                 spec["price_step"],
-                upward=not is_long
+                upward=is_long
+            )
+
+            print("ORB MARKET FILTER: ADVISORY")
+            print(
+                "MARKET REFERENCE RR:",
+                signal.get("market_reference_rr")
+            )
+            print(
+                "MARKET WARNINGS:",
+                signal.get("market_warnings", [])
             )
 
         else:
@@ -588,31 +617,25 @@ def build_order(signal, snapshot, risk_budget):
                 upward=is_long
             )
 
-
         target = number(target_text)
-        if "market_target" not in signal:
-            raise RuntimeError(
-                "Missing market profit space validation"
-            )
 
-        if "market_target" in signal:
+        if strategy != "D":
+
+            if "market_target" not in signal:
+                raise RuntimeError(
+                    "Missing market profit space validation"
+                )
 
             market_target = number(
                 signal["market_target"]
             )
 
-            if (
-                is_long
-                and target > market_target
-            ):
+            if is_long and target > market_target:
                 raise RuntimeError(
                     "Target exceeds market profit space"
                 )
 
-            if (
-                not is_long
-                and target < market_target
-            ):
+            if not is_long and target < market_target:
                 raise RuntimeError(
                     "Target exceeds market profit space"
                 )
@@ -681,41 +704,41 @@ def build_order(signal, snapshot, risk_budget):
 
     if size < number(spec["min_size"]):
         raise RuntimeError("Quantity below minimum")
-    
-    if strategy == "D":
 
-        tp1_size_text = size_text
+    tp1_ratio = (
+        ORB_TP1_RATIO
+        if strategy == "D"
+        else TP1_RATIO
+    )
 
-        print("ORB FULL TAKE PROFIT")
-        print("TP COVERAGE: 100%")
+    tp1_size_text = round_step(
+        size * tp1_ratio,
+        spec["size_step"]
+    )
 
-    else:
+    tp1_size = number(tp1_size_text)
+    remaining_size = size - tp1_size
 
-        tp1_size_text = round_step(
-            size * TP1_RATIO,
-            spec["size_step"]
+    minimum_size = number(spec["min_size"])
+
+    if tp1_size < minimum_size:
+        raise RuntimeError(
+            "Partial TP quantity below minimum"
         )
 
-        tp1_size = number(tp1_size_text)
-        remaining_size = size - tp1_size
+    if remaining_size < minimum_size - 1e-8:
+        raise RuntimeError(
+            "Remaining quantity below minimum"
+        )
 
-        minimum_size = number(spec["min_size"])
+    if not 0 < tp1_size < size:
+        raise RuntimeError(
+            "Invalid partial TP quantity"
+        )
 
-        if tp1_size < minimum_size:
-            raise RuntimeError(
-                "Partial TP quantity below minimum"
-            )
-
-        if remaining_size < minimum_size - 1e-8:
-            raise RuntimeError(
-                "Remaining quantity below minimum"
-            )
-
-        if not 0 < tp1_size < size:
-            raise RuntimeError(
-                "Invalid partial TP quantity"
-            )
-
+    print("TP1 RATIO:", tp1_ratio)
+    print("TP1 SIZE:", tp1_size)
+    print("REMAINING SIZE:", remaining_size)
     notional = size * price
 
     min_notional = max(
@@ -791,7 +814,112 @@ def check_duplicate(order):
         for r in records
     )
 
+def revalidate_orb_entry(order, signal):
 
+    now = datetime.now(
+        ZoneInfo("America/New_York")
+    )
+
+    minutes = now.hour * 60 + now.minute
+
+    if now.weekday() >= 5:
+        return False
+
+    if not 575 <= minutes < 660:
+        return False
+
+    symbol = order["symbol"]
+    direction = order["direction"]
+
+    params = urllib.parse.urlencode({
+        "symbol": symbol,
+        "productType": PRODUCT_TYPE
+    })
+
+    url = (
+        "https://api.bitget.com"
+        "/api/v2/mix/market/ticker?"
+        + params
+    )
+
+    try:
+
+        with urllib.request.urlopen(
+            url,
+            timeout=10
+        ) as response:
+
+            result = json.load(response)
+
+        if result.get("code") != "00000":
+            return False
+
+        data = result.get("data")
+
+        if not isinstance(data, list):
+            return False
+
+        matches = [
+            item for item in data
+            if item.get("symbol") == symbol
+        ]
+
+        if len(matches) != 1:
+            return False
+
+        ticker = matches[0]
+
+        market_price = number(
+            ticker["lastPr"]
+        )
+
+        ticker_age = (
+            int(time.time() * 1000)
+            - int(ticker["ts"])
+        )
+
+        if not 0 <= ticker_age <= 10000:
+            return False
+
+        stop = number(order["stop"])
+
+        orb_high = number(signal["orb_high"])
+        orb_low = number(signal["orb_low"])
+
+        if market_price <= 0:
+            return False
+
+        if direction == "LONG":
+
+            valid = (
+                market_price > orb_high
+                and market_price > stop
+            )
+
+        elif direction == "SHORT":
+
+            valid = (
+                market_price < orb_low
+                and market_price < stop
+            )
+
+        else:
+
+            return False
+
+        print("ORB LIVE PRICE:", market_price)
+        print("ORB ENTRY REVALIDATED:", valid)
+
+        return valid
+
+    except Exception as error:
+
+        print(
+            "ORB PRICE VALIDATION FAILED:",
+            str(error)
+        )
+
+        return False
 def execute_order(order, signal):
 
     if MODE != "auto_trade":
@@ -818,6 +946,28 @@ def execute_order(order, signal):
         print("SIGNAL EXPIRED")
         print("STRATEGY:", signal["strategy"])
         print("SIGNAL AGE:", age)
+        return False
+
+    if signal["strategy"] == "D":
+
+        if not revalidate_orb_entry(
+            order,
+            signal
+        ):
+
+            print("ORB ENTRY INVALIDATED")
+
+            return False
+
+    age = (
+        int(time.time() * 1000)
+        - int(signal["candle_time"])
+    )
+
+    if age < 0 or age >= max_age:
+
+        print("SIGNAL EXPIRED BEFORE SUBMISSION")
+
         return False
 
     print("ORDER SUBMISSION")
@@ -1047,21 +1197,15 @@ def execute_order(order, signal):
         position_targets = calculate_position_targets(
             actual_price,
             stop_price,
-            order["direction"]
+            order["direction"],
+            strategy=order["strategy"]
         )
 
-        
-        if order["strategy"] == "D":
-
-            tp1_price_text = order["target"]
-
-        else:
-
-            tp1_price_text = round_step(
-                position_targets["tp1"],
-                spec["price_step"],
-                upward=order["direction"] == "LONG"
-            )
+        tp1_price_text = round_step(
+            position_targets["tp1"],
+            spec["price_step"],
+            upward=order["direction"] == "LONG"
+        )
 
 
         tp1_size_text = order["target_size"]
@@ -1100,6 +1244,7 @@ def execute_order(order, signal):
             "tp1_order_id": None,
             "tp1_completed": False,
             "breakeven_price": position_targets["breakeven"],
+            "breakeven_trigger_price": position_targets["breakeven_trigger"],
             "breakeven_activated": False,
             "trail_start_price": position_targets["trail_start"],
             "trailing_activated": False,
@@ -1117,25 +1262,13 @@ def execute_order(order, signal):
         print("TRAIL START:", position_targets["trail_start"])
 
         
-        if order["strategy"] == "D":
-
-            partial_tp = place_full_take_profit(
-                order["symbol"],
-                order["direction"],
-                tp1_size_text,
-                tp1_price_text,
-                tp1_client_oid
-            )
-
-        else:
-
-            partial_tp = place_partial_take_profit(
-                order["symbol"],
-                order["direction"],
-                tp1_size_text,
-                tp1_price_text,
-                tp1_client_oid
-            )
+        partial_tp = place_partial_take_profit(
+            order["symbol"],
+            order["direction"],
+            tp1_size_text,
+            tp1_price_text,
+            tp1_client_oid
+        )
 
 
         if not isinstance(partial_tp, dict):
@@ -1245,36 +1378,32 @@ def execute_order(order, signal):
         if order["strategy"] == "D":
 
             message = (
-                "Bitget Demo V3.2 ORB 开仓成功\n\n"
+                "Bitget Demo V3.3 ORB 开仓成功\n\n"
                 "策略：D - ORB\n"
                 f"币种：{order['symbol']}\n"
                 f"方向：{order['direction']}\n"
                 f"实际成交价：{actual_price}\n"
                 f"开仓数量：{actual_size} {order['coin']}\n"
                 f"杠杆：{order['leverage']:g}x\n"
-                "保证金模式：全仓 Cross\n"
-                f"名义仓位：{actual_notional:.2f} U\n"
-                f"估算保证金："
-                f"{actual_notional / order['leverage']:.2f} U\n\n"
+                "保证金模式：全仓 Cross\n\n"
                 "===== ORB 关键价位 =====\n"
                 f"ORB HIGH：{signal.get('orb_high', 'N/A')}\n"
                 f"ORB LOW：{signal.get('orb_low', 'N/A')}\n"
                 f"PDH：{signal.get('pdh', 'N/A')}\n"
                 f"PDL：{signal.get('pdl', 'N/A')}\n"
                 f"假突破次数：{signal.get('false_breakouts', 0)}\n\n"
-                "===== 风险与收益 =====\n"
-                f"止损价格：{stop_price}\n"
-                f"止盈价格：{tp1_price}\n"
-                f"目标类型：{signal.get('target_type', 'N/A')}\n"
-                f"预计亏损：{actual_risk:.2f} U\n"
-                f"预计净利润：{tp1_profit:.2f} U\n"
-                f"净盈亏比：1:{tp1_rr:.2f}\n\n"
-                "===== 持仓管理 =====\n"
-                "固定止盈比例：100%\n"
-                "固定止损比例：100%\n"
-                "移动止损：关闭\n"
-                "保本移动：关闭\n"
-                "保护订单：已查询确认\n\n"
+                "===== 初始风险 =====\n"
+                f"初始止损：{stop_price}\n"
+                f"预计止损风险：{actual_risk:.2f} U\n\n"
+                "===== 动态持仓计划 =====\n"
+                f"1.5R触发价：{position_targets['breakeven_trigger']:.8f}\n"
+                f"理论保本价：{position_targets['breakeven']:.8f}\n"
+                f"2R止盈价：{tp1_price}\n"
+                f"部分止盈比例：{tp1_percentage:.2f}%\n"
+                f"预计部分净利润：{tp1_profit:.2f} U\n"
+                f"3R追踪启动价：{position_targets['trail_start']:.8f}\n"
+                "最长计划持仓：90分钟\n\n"
+                "初始保护订单：已查询确认\n"
                 "账户：模拟盘 Demo\n"
                 f"订单编号：{order_id}"
             )
@@ -1442,23 +1571,81 @@ def activate_breakeven(record, live_position):
     if record.get("breakeven_activated"):
         return False
 
-    if not confirm_tp1_fill(record, live_position):
-        return False
-
     symbol = record["symbol"]
     direction = record["direction"]
+    strategy = record["strategy"]
 
-    side = (
-        "long" if direction == "LONG"
-        else "short"
-    )
+    if direction not in ("LONG", "SHORT"):
+        raise RuntimeError("Invalid direction")
+
+    side = "long" if direction == "LONG" else "short"
+
+    if (
+        live_position.get("symbol") != symbol
+        or live_position.get("holdSide") != side
+    ):
+        raise RuntimeError("Position identity mismatch")
 
     remaining_size = number(
         live_position["total"]
     )
 
-    if remaining_size <= 0:
-        raise RuntimeError("No remaining position")
+    market_price = number(
+        live_position["markPrice"]
+    )
+
+    if remaining_size <= 0 or market_price <= 0:
+        raise RuntimeError("Invalid position data")
+
+    tp1_completed = record.get(
+        "tp1_completed", False
+    )
+
+    if not tp1_completed:
+
+        tp1_completed = confirm_tp1_fill(
+            record,
+            live_position
+        )
+
+    if strategy == "D":
+
+        trigger_price = number(
+            record["breakeven_trigger_price"]
+        )
+
+        reached = price_reached(
+            direction,
+            market_price,
+            trigger_price
+        )
+
+        if not reached and not tp1_completed:
+            return False
+
+    else:
+
+        if not tp1_completed:
+            return False
+
+    expected_size = number(
+        record["initial_size"]
+    )
+
+    if tp1_completed:
+        expected_size -= number(
+            record["tp1_size"]
+        )
+
+    if not math.isclose(
+        remaining_size,
+        expected_size,
+        rel_tol=0,
+        abs_tol=1e-8
+    ):
+        raise RuntimeError(
+            "Unexpected position size"
+        )
 
     spec = CONTRACTS[symbol]
 
@@ -1469,31 +1656,23 @@ def activate_breakeven(record, live_position):
     )
 
     new_stop = number(new_stop_text)
-
     old_stop = number(record["current_stop"])
 
-    market_price = number(
-        live_position["markPrice"]
-    )
-
     if direction == "LONG":
-        if not old_stop <= new_stop < market_price:
-            raise RuntimeError(
-                "Invalid LONG breakeven stop"
-            )
 
-    elif direction == "SHORT":
-        if not market_price < new_stop <= old_stop:
-            raise RuntimeError(
-                "Invalid SHORT breakeven stop"
-            )
+        if not old_stop < new_stop < market_price:
+            return False
 
     else:
-        raise RuntimeError("Invalid direction")
+
+        if not market_price < new_stop < old_stop:
+            return False
 
     plans = get_protection_orders(symbol)
 
-    stop_ids = record.get("stop_order_ids", [])
+    stop_ids = record.get(
+        "stop_order_ids", []
+    )
 
     stops = [
         p for p in plans
@@ -1513,13 +1692,19 @@ def activate_breakeven(record, live_position):
 
     stop = stops[0]
 
-    stop_id = str(stop.get("orderId", ""))
+    stop_id = str(
+        stop.get("orderId", "")
+    )
 
     if not stop_id or stop_id not in stop_ids:
-        raise RuntimeError("Stop order ID mismatch")
+        raise RuntimeError(
+            "Stop order ID mismatch"
+        )
 
     if stop.get("triggerType") != "fill_price":
-        raise RuntimeError("Unexpected stop trigger type")
+        raise RuntimeError(
+            "Unexpected stop trigger type"
+        )
 
     if not math.isclose(
         number(stop["triggerPrice"]),
@@ -1527,13 +1712,15 @@ def activate_breakeven(record, live_position):
         rel_tol=0,
         abs_tol=1e-8
     ):
-        raise RuntimeError("Current stop price mismatch")
+        raise RuntimeError(
+            "Current stop price mismatch"
+        )
 
-    # Only modify a verified position-wide stop.
-    # Fixed-size stop behavior requires Demo validation.
     stop_plan_type = stop.get("planType")
 
-    if stop_plan_type not in ("loss_plan", "pos_loss"):
+    if stop_plan_type not in (
+        "loss_plan", "pos_loss"
+    ):
         raise RuntimeError(
             "Unsupported stop plan type"
         )
@@ -1553,12 +1740,19 @@ def activate_breakeven(record, live_position):
             "Invalid breakeven modification response"
         )
 
+    target_size = (
+        0.0
+        if tp1_completed
+        else number(record["tp1_size"])
+    )
+
     expected = {
         "symbol": symbol,
         "direction": direction,
         "size": str(remaining_size),
         "stop": new_stop_text,
-        "target_size": 0
+        "target": str(record["tp1_price"]),
+        "target_size": str(target_size)
     }
 
     protection = verify_protection(expected)
@@ -1570,7 +1764,7 @@ def activate_breakeven(record, live_position):
 
     record["remaining_size"] = remaining_size
     record["current_stop"] = new_stop
-    record["tp1_completed"] = True
+    record["tp1_completed"] = tp1_completed
     record["breakeven_activated"] = True
 
     record["stop_order_ids"] = [
@@ -1578,18 +1772,119 @@ def activate_breakeven(record, live_position):
         for order_id in protection["stop_ids"]
     ]
 
-    record["target_order_ids"] = []
+    record["target_order_ids"] = [
+        str(order_id)
+        for order_id in protection["target_ids"]
+    ]
+
     record["status"] = "BREAKEVEN"
 
+    current_r = calculate_current_r(
+        number(record["entry_price"]),
+        number(record["initial_stop"]),
+        market_price,
+        direction
+    )
+
     print("BREAKEVEN ACTIVATED")
+    print("STRATEGY:", strategy)
+    print("CURRENT R:", round(current_r, 4))
     print("OLD STOP:", old_stop)
     print("NEW STOP:", new_stop)
+    print("TP1 COMPLETED:", tp1_completed)
     print("REMAINING SIZE:", remaining_size)
 
+    send_telegram(
+        "Bitget Demo 保本止损已激活\n\n"
+        f"策略：{strategy}\n"
+        f"币种：{symbol}\n"
+        f"方向：{direction}\n"
+        f"当前净R值：{current_r:.2f}R\n"
+        f"原止损：{old_stop}\n"
+        f"新止损：{new_stop}\n"
+        f"剩余数量：{remaining_size}\n"
+        f"TP1已成交：{tp1_completed}\n"
+        "保护订单已重新验证。"
+    )
+
     return True
+def sync_tp1_fill(record, live_position):
 
+    if MODE != "auto_trade" or not EXECUTION_ENABLED:
+        raise RuntimeError("Position management disabled")
+
+    if record.get("tp1_completed"):
+        return False
+
+    if not confirm_tp1_fill(record, live_position):
+        return False
+
+    remaining_size = number(live_position["total"])
+
+    expected_remaining = (
+        number(record["initial_size"])
+        - number(record["tp1_size"])
+    )
+
+    if remaining_size <= 0:
+        raise RuntimeError("Invalid remaining size")
+
+    if not math.isclose(
+        remaining_size,
+        expected_remaining,
+        rel_tol=0,
+        abs_tol=1e-8
+    ):
+        raise RuntimeError("TP1 remaining size mismatch")
+
+    expected = {
+        "symbol": record["symbol"],
+        "direction": record["direction"],
+        "size": str(remaining_size),
+        "stop": str(record["current_stop"]),
+        "target_size": 0
+    }
+
+    protection = verify_protection(expected)
+
+    if not protection.get("verified"):
+        raise RuntimeError("TP1 protection not verified")
+
+    actual_ids = {
+        str(x) for x in protection["stop_ids"]
+    }
+
+    saved_ids = {
+        str(x) for x in record["stop_order_ids"]
+    }
+
+    if actual_ids != saved_ids:
+        raise RuntimeError("Stop identity mismatch")
+
+    record["remaining_size"] = remaining_size
+    record["tp1_completed"] = True
+    record["target_order_ids"] = []
+
+    record["status"] = (
+        "BREAKEVEN"
+        if record.get("breakeven_activated")
+        else "ACTIVE"
+    )
+
+    print("TP1 SYNCHRONIZED")
+    print("SYMBOL:", record["symbol"])
+    print("REMAINING SIZE:", remaining_size)
+
+    send_telegram(
+        "Bitget Demo TP1 部分止盈已成交\n\n"
+        f"币种：{record['symbol']}\n"
+        f"方向：{record['direction']}\n"
+        f"剩余仓位：{remaining_size}\n"
+        "剩余保护订单已验证。"
+    )
+
+    return True
 def update_trailing_stop(record, live_position):
-
     if MODE != "auto_trade" or not EXECUTION_ENABLED:
         raise RuntimeError("Stop modification disabled")
 
@@ -1658,13 +1953,26 @@ def update_trailing_stop(record, live_position):
 
         return True
 
-    candles = get_candles(symbol)
+    if record["strategy"] == "D":
+
+        candles = get_multi_candles(
+            symbol,
+            "1m"
+        )
+
+        candle_interval = 60000
+
+    else:
+
+        candles = get_candles(symbol)
+
+        candle_interval = 900000
 
     now = int(time.time() * 1000)
 
     candles = [
         c for c in candles
-        if c["time"] + 900000 <= now
+        if c["time"] + candle_interval <= now
     ]
 
     if len(candles) < 30:
@@ -2185,35 +2493,27 @@ def manage_positions(snapshot):
                 "Time exit requires closure reconciliation"
             )
 
-        if record["strategy"] == "D":
+        print("DYNAMIC POSITION MANAGEMENT")
+        print("SYMBOL:", symbol)
+        print("STRATEGY:", record["strategy"])
 
+        if not record.get("tp1_completed"):
 
-            if record.get("status") != "ACTIVE":
-                raise RuntimeError(
-                    "Invalid ORB position state"
+            changed = sync_tp1_fill(
+                record,
+                live_position
+            )
+
+            if changed:
+
+                state_sha = save_state(
+                    state,
+                    state_sha
                 )
 
-            if not math.isclose(
-                number(live_position["total"]),
-                number(record["initial_size"]),
-                rel_tol=0,
-                abs_tol=1e-8
-            ):
-                raise RuntimeError(
-                    "Unexpected ORB position size"
-                )
-
-            print("ORB FIXED EXIT MANAGEMENT")
-            print("SYMBOL:", symbol)
-            print("STOP:", record["current_stop"])
-            print("TARGET:", record["tp1_price"])
-            print("TP COVERAGE: 100%")
-            print("TRAILING STOP: DISABLED")
-
-            continue
+                print("TP1 STATE SAVED:", key)
 
         if not record.get("breakeven_activated"):
-
 
             changed = activate_breakeven(
                 record,
@@ -2229,15 +2529,10 @@ def manage_positions(snapshot):
 
                 print("BREAKEVEN STATE SAVED:", key)
 
-                send_telegram(
-                    "Bitget Demo 保本止损已激活\n\n"
-                    f"币种：{symbol}\n"
-                    f"方向：{record['direction']}\n"
-                    f"新止损：{record['current_stop']}\n"
-                    f"剩余数量：{record['remaining_size']}"
-                )
-
-        else:
+        if (
+            record.get("tp1_completed")
+            and record.get("breakeven_activated")
+        ):
 
             old_stop = record["current_stop"]
 
@@ -2257,14 +2552,13 @@ def manage_positions(snapshot):
 
                 send_telegram(
                     "Bitget Demo 追踪止损状态更新\n\n"
+                    f"策略：{record['strategy']}\n"
                     f"币种：{symbol}\n"
                     f"方向：{record['direction']}\n"
                     f"原止损：{old_stop}\n"
                     f"当前止损：{record['current_stop']}\n"
                     f"状态：{record['status']}"
                 )
-
-    print("POSITION MANAGEMENT COMPLETED")
 
 
 def scan_market():
