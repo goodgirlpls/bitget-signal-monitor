@@ -731,43 +731,59 @@ def build_order(signal, snapshot, risk_budget):
     if size < number(spec["min_size"]):
         raise RuntimeError("Quantity below minimum")
 
-    tp1_ratio = (
-        ORB_TP1_RATIO
-        if strategy == "D"
-        else TP1_RATIO
-    )
+    
+    if strategy in ABC_FIXED_RR:
 
-    tp1_size_text = round_step(
-        size * tp1_ratio,
-        spec["size_step"]
-    )
+        tp1_ratio = 1.0
+        tp1_size_text = size_text
+        tp1_size = size
+        remaining_size = 0.0
 
-    tp1_size = number(tp1_size_text)
-    remaining_size = size - tp1_size
+        print("MANAGEMENT MODE: AB_FIXED")
+        print("FIXED NET RR:", ABC_FIXED_RR[strategy])
 
-    minimum_size = number(spec["min_size"])
+    else:
 
-    if tp1_size < minimum_size:
-        raise RuntimeError(
-            "Partial TP quantity below minimum"
+        tp1_ratio = (
+            ORB_TP1_RATIO
+            if strategy == "D"
+            else TP1_RATIO
         )
 
-    if remaining_size < minimum_size - 1e-8:
-        raise RuntimeError(
-            "Remaining quantity below minimum"
+        tp1_size_text = round_step(
+            size * tp1_ratio,
+            spec["size_step"]
         )
 
-    if not 0 < tp1_size < size:
-        raise RuntimeError(
-            "Invalid partial TP quantity"
-        )
+        tp1_size = number(tp1_size_text)
+        remaining_size = size - tp1_size
 
+        minimum_size = number(spec["min_size"])
+
+        if tp1_size < minimum_size:
+            raise RuntimeError(
+                "Partial TP quantity below minimum"
+            )
+
+        if remaining_size < minimum_size - 1e-8:
+            raise RuntimeError(
+                "Remaining quantity below minimum"
+            )
+
+        if not 0 < tp1_size < size:
+            raise RuntimeError(
+                "Invalid partial TP quantity"
+            )
+
+    
     print("TP1 RATIO:", tp1_ratio)
     print("TP1 SIZE:", tp1_size)
     print("REMAINING SIZE:", remaining_size)
+
     notional = size * price
 
     min_notional = max(
+
         5.0,
         number(spec["min_notional"])
     )
@@ -1349,12 +1365,39 @@ def execute_order(order, signal):
             )
         spec = CONTRACTS[order["symbol"]]
 
-        position_targets = calculate_position_targets(
-            actual_price,
-            stop_price,
-            order["direction"],
-            strategy=order["strategy"]
+        
+        is_ab_fixed = order["strategy"] in ABC_FIXED_RR
+
+        management_mode = (
+            "AB_FIXED"
+            if is_ab_fixed
+            else "ORB_DYNAMIC"
+            if order["strategy"] == "D"
+            else "ABC_DYNAMIC"
         )
+
+        if is_ab_fixed:
+
+            position_targets = calculate_position_targets(
+                actual_price,
+                stop_price,
+                order["direction"],
+                strategy=order["strategy"],
+                management_mode="AB_FIXED",
+                fixed_rr=ABC_FIXED_RR[order["strategy"]]
+            )
+
+        else:
+
+            position_targets = calculate_position_targets(
+                actual_price,
+                stop_price,
+                order["direction"],
+                strategy=order["strategy"]
+            )
+
+        print("POSITION MANAGEMENT MODE:", management_mode)
+
 
         tp1_price_text = round_step(
             position_targets["tp1"],
@@ -1362,6 +1405,27 @@ def execute_order(order, signal):
             upward=order["direction"] == "LONG"
         )
 
+
+        if is_ab_fixed:
+
+            fixed_net_rr = calculate_rr(
+                actual_price,
+                stop_price,
+                number(tp1_price_text),
+                order["direction"]
+            )
+
+            required_fixed_rr = ABC_FIXED_RR[
+                order["strategy"]
+            ]
+
+            if fixed_net_rr + 1e-8 < required_fixed_rr:
+                raise RuntimeError(
+                    "AB fixed TP RR below minimum"
+                )
+
+            print("AB FIXED TARGET:", tp1_price_text)
+            print("AB FIXED NET RR:", fixed_net_rr)
 
         tp1_size_text = order["target_size"]
 
@@ -1380,11 +1444,20 @@ def execute_order(order, signal):
                 "Existing position state requires review"
             )
 
+        
         state["positions"][position_key] = {
             "symbol": order["symbol"],
             "direction": order["direction"],
             "strategy": order["strategy"],
+            "management_mode": management_mode,
+            "full_take_profit": is_ab_fixed,
+            "fixed_rr": (
+                ABC_FIXED_RR[order["strategy"]]
+                if is_ab_fixed
+                else None
+            ),
             "signal_id": order["signal_id"],
+
             "entry_order_id": str(order_id),
             "entry_client_oid": order["client_oid"],
             "entry_price": actual_price,
@@ -1417,13 +1490,40 @@ def execute_order(order, signal):
         print("TRAIL START:", position_targets["trail_start"])
 
         
-        partial_tp = place_partial_take_profit(
-            order["symbol"],
-            order["direction"],
-            tp1_size_text,
-            tp1_price_text,
-            tp1_client_oid
-        )
+        
+        if is_ab_fixed:
+
+            if not math.isclose(
+                number(tp1_size_text),
+                actual_size,
+                rel_tol=0,
+                abs_tol=1e-8
+            ):
+                raise RuntimeError(
+                    "AB fixed TP must cover full position"
+                )
+
+            partial_tp = place_full_take_profit(
+                order["symbol"],
+                order["direction"],
+                tp1_size_text,
+                tp1_price_text,
+                tp1_client_oid
+            )
+
+            print("AB FIXED FULL TAKE PROFIT SUBMITTED")
+
+        else:
+
+            partial_tp = place_partial_take_profit(
+                order["symbol"],
+                order["direction"],
+                tp1_size_text,
+                tp1_price_text,
+                tp1_client_oid
+            )
+
+            print("DYNAMIC PARTIAL TAKE PROFIT SUBMITTED")
 
 
         if not isinstance(partial_tp, dict):
@@ -1495,6 +1595,46 @@ def execute_order(order, signal):
             tp1_price,
             order["direction"]
         )
+
+        if is_ab_fixed:
+
+            message = (
+                "Bitget Demo V3.5 固定止盈开仓成功\n\n"
+                f"策略：{order['strategy']}\n"
+                f"币种：{order['symbol']}\n"
+                f"方向：{order['direction']}\n"
+                f"实际成交价：{actual_price}\n"
+                f"开仓数量：{actual_size} {order['coin']}\n"
+                f"杠杆：{order['leverage']:g}x\n"
+                "保证金模式：全仓 Cross\n"
+                f"名义仓位：{actual_notional:.2f} U\n\n"
+                "===== 风险管理 =====\n"
+                f"初始止损：{stop_price}\n"
+                f"预计止损风险：{actual_risk:.4f} U\n\n"
+                "===== 固定止盈计划 =====\n"
+                f"止盈价格：{tp1_price}\n"
+                f"净盈亏比：1:{tp1_rr:.2f}\n"
+                f"全仓止盈数量：{tp1_quantity}\n"
+                "止盈比例：100%\n"
+                f"预计净利润：{tp1_profit:.4f} U\n\n"
+                "不使用部分止盈。\n"
+                "不使用移动保本。\n"
+                "不使用追踪止损。\n"
+                "最长计划持仓：12小时。\n"
+                "保留日内超时平仓规则。\n\n"
+                "止盈止损保护订单：已验证\n"
+                "账户：模拟盘 Demo\n"
+                f"订单编号：{order_id}"
+            )
+
+            send_telegram(message)
+
+            print("AB FIXED TRADE VERIFIED")
+            print("ACTUAL NET RR:", tp1_rr)
+            print("FULL TAKE PROFIT:", tp1_price)
+
+            return True
+
 
         message = (
             "Bitget Demo 自动开仓成功\n\n"
@@ -2697,9 +2837,95 @@ def manage_positions(snapshot):
                 "Time exit requires closure reconciliation"
             )
 
+        
+        if record.get("management_mode") == "AB_FIXED":
+
+            if record["strategy"] not in ABC_FIXED_RR:
+                raise RuntimeError(
+                    "Invalid AB fixed management strategy"
+                )
+
+            if record.get("status") != "ACTIVE":
+                raise RuntimeError(
+                    "Invalid AB fixed position status"
+                )
+
+            if record.get("full_take_profit") is not True:
+                raise RuntimeError(
+                    "Missing full take profit mode"
+                )
+
+            live_size = number(live_position["total"])
+            initial_size = number(record["initial_size"])
+            target_size = number(record["tp1_size"])
+
+            if not math.isclose(
+                live_size,
+                initial_size,
+                rel_tol=0,
+                abs_tol=1e-8
+            ):
+                raise RuntimeError(
+                    "AB fixed position size mismatch"
+                )
+
+            if not math.isclose(
+                target_size,
+                live_size,
+                rel_tol=0,
+                abs_tol=1e-8
+            ):
+                raise RuntimeError(
+                    "AB fixed TP coverage mismatch"
+                )
+
+            protection = verify_protection({
+                "symbol": symbol,
+                "direction": record["direction"],
+                "size": str(live_size),
+                "stop": str(record["current_stop"]),
+                "target": str(record["tp1_price"]),
+                "target_size": str(target_size)
+            })
+
+            if not protection.get("verified"):
+                raise RuntimeError(
+                    "AB fixed protection not verified"
+                )
+
+            for field, saved_field in (
+                ("stop_ids", "stop_order_ids"),
+                ("target_ids", "target_order_ids")
+            ):
+
+                actual_ids = {
+                    str(x) for x in protection[field]
+                }
+
+                saved_ids = {
+                    str(x) for x in record[saved_field]
+                }
+
+                if not actual_ids or actual_ids != saved_ids:
+                    raise RuntimeError(
+                        "AB fixed protection identity mismatch"
+                    )
+
+            print("===== AB FIXED MANAGEMENT =====")
+            print("SYMBOL:", symbol)
+            print("STRATEGY:", record["strategy"])
+            print("FIXED RR:", record["fixed_rr"])
+            print("STOP:", record["current_stop"])
+            print("FULL TP:", record["tp1_price"])
+            print("PROTECTION VERIFIED")
+            print("NO BREAKEVEN OR TRAILING STOP")
+
+            continue
+
         print("DYNAMIC POSITION MANAGEMENT")
         print("SYMBOL:", symbol)
         print("STRATEGY:", record["strategy"])
+
 
         if not record.get("tp1_completed"):
 
