@@ -75,7 +75,11 @@ from market_space import (
     find_structure_levels
 )
 
-from state_store import load_state, save_state
+from state_store import (
+    load_state,
+    save_state,
+    block_execution
+)
 
 MODE = os.environ.get("TRADER_MODE", "check")
 EXECUTION_ENABLED = True
@@ -1416,7 +1420,7 @@ def execute_order(order, signal):
 
         return True
 
-    except Exception:
+        except Exception:
 
         send_telegram(
             "Bitget Demo 订单异常警报\n\n"
@@ -1428,6 +1432,8 @@ def execute_order(order, signal):
         )
 
         raise
+
+def confirm_tp1_fill(record, live_position):
 
 def confirm_tp1_fill(record, live_position):
 
@@ -2562,6 +2568,19 @@ def manage_positions(snapshot):
 
 
 def scan_market():
+
+    if not EXECUTION_ENABLED:
+        print("NEW ENTRY DISABLED")
+        return
+
+    state, _ = load_state()
+
+    if state["execution_blocked"]:
+
+        print("PERSISTENT EXECUTION LOCK ACTIVE")
+        print("BLOCK REASON:", state["block_reason"])
+
+        return
 
     snapshot = account_snapshot()
     if snapshot["pending"]:
