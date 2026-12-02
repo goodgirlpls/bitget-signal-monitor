@@ -1371,7 +1371,7 @@ class TraderTests(unittest.TestCase):
 # V3.5 SAFETY TEST UPDATE
 # =========================
 
-class TraderTestsV35
+class TraderTestsV35(TraderTests):
         telegram_patch = patch(
             "trader.send_telegram"
         )
