@@ -175,28 +175,37 @@ jobs:
 
           print("AB ADVISORY ROUTING TEST PASSED")
 
+          
+          for status in ("PASSED", "REJECTED", "UNAVAILABLE"):
+
+              signal = make_signal("C")
+
+              signal["legacy_market_status"] = status
+
+              if status != "PASSED":
+                  signal["legacy_market_target"] = None
+
+              result = route([signal])
+
+              assert result is not None
+              assert result["strategy"] == "C"
+              assert result["management_mode"] == "ABC_DYNAMIC"
+              assert result["market_space_mode"] == "ADVISORY"
+              assert result["research_only"] is False
+              assert result["execution_allowed"] is True
+
+              assert result["legacy_market_status"] == status
+
+              assert route([signal], research=True) is None
+
+              print("C ADVISORY STATUS PASSED:", status)
+
           signal = make_signal("C")
-
-          result = route([signal])
-
-          assert result is not None
-          assert result["strategy"] == "C"
-          assert result["management_mode"] == "ABC_DYNAMIC"
-          assert result["market_space_mode"] == "REQUIRED"
-          assert result["market_target"] == 62000.0
-          assert result["research_only"] is False
-          assert result["execution_allowed"] is True
-
-          signal["legacy_market_status"] = "REJECTED"
-
-          assert route([signal]) is None
-
-          signal["legacy_market_status"] = "PASSED"
           signal["legacy_market_target"] = None
 
-          assert route([signal]) is None
+          assert route([signal]) is not None
 
-          print("C MARKET SPACE ROUTING TEST PASSED")
+          print("C MARKET SPACE ADVISORY ROUTING TEST PASSED")
 
           result = route([
               make_signal("C"),
