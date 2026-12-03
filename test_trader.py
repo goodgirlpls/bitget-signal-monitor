@@ -1844,43 +1844,72 @@ class TraderTestsV35(TraderTests):
                             3.0
                         )
 
-    def test_c_market_space_required(self):
+   
+    def test_c_market_space_advisory(self):
 
-        original_build = trader.build_order
+        for direction in ("LONG", "SHORT"):
 
-        def missing_market_build(
-            signal,
-            snapshot,
-            risk_budget
+            with self.subTest(direction=direction):
+
+                signal = self.make_signal(
+                    "BTCUSDT", direction, "C"
+                )
+
+                signal.pop("market_target", None)
+
+                signal.update({
+                    "market_space_mode": "ADVISORY",
+                    "legacy_market_status": "REJECTED",
+                    "research_only": False,
+                    "execution_allowed": True
+                })
+
+                order = trader.build_order(
+                    signal,
+                    self.snapshot,
+                    5.0
+                )
+
+                size = Decimal(order["size"])
+                tp1 = Decimal(order["target_size"])
+
+                self.assertGreater(tp1, 0)
+                self.assertLess(tp1, size)
+
+                self.assertGreaterEqual(
+                    order["net_rr"] + 1e-8,
+                    2.0
+                )
+
+                self.assertLessEqual(
+                    order["estimated_loss"],
+                    5.0 + 1e-8
+                )
+
+                print(
+                    "C MARKET SPACE ADVISORY PASSED:",
+                    direction
+                )
+
+    def test_c_legacy_market_space_required(self):
+
+        signal = self.make_signal(
+            "BTCUSDT", "LONG", "C"
+        )
+
+        signal.pop("market_target", None)
+
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "Missing market profit space validation"
         ):
 
-            signal = dict(signal)
-            signal.pop("market_target", None)
-
-            signal["research_only"] = False
-            signal["execution_allowed"] = True
-
-            return original_build(
+            trader.build_order(
                 signal,
-                snapshot,
-                risk_budget
+                self.snapshot,
+                5.0
             )
 
-        with patch(
-            "trader.build_order",
-            side_effect=missing_market_build
-        ):
-
-            with self.assertRaisesRegex(
-                RuntimeError,
-                "Missing market profit space validation"
-            ):
-
-                self.build_test_order(
-                    symbol="BTCUSDT",
-                    direction="LONG",
-                    strategy="C"
-                )
 
     def test_abc_research_quantity_not_execution_cap(self):
 
