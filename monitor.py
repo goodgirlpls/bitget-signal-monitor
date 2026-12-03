@@ -2376,27 +2376,29 @@ def analyze_signal(symbol, candles):
             candidate["fixed_rr"] = 3.0
             candidate["market_space_mode"] = "ADVISORY"
 
+        
         elif strategy == "C":
 
-            if candidate.get(
-                "legacy_market_status"
-            ) != "PASSED":
+            candidate["management_mode"] = "ABC_DYNAMIC"
+            candidate["market_space_mode"] = "ADVISORY"
 
-                print("C: MARKET SPACE REJECTED")
-                continue
+            print("C MARKET SPACE: ADVISORY")
 
-            market_target = candidate.get(
-                "legacy_market_target"
+            print(
+                "MARKET STATUS:",
+                candidate.get("legacy_market_status")
             )
 
-            if market_target is None:
+            print(
+                "MARKET REFERENCE TARGET:",
+                candidate.get("legacy_market_target")
+            )
 
-                print("C: MARKET TARGET MISSING")
-                continue
+            print(
+                "MARKET REFERENCE RR:",
+                candidate.get("legacy_market_rr")
+            )
 
-            candidate["market_target"] = market_target
-            candidate["management_mode"] = "ABC_DYNAMIC"
-            candidate["market_space_mode"] = "REQUIRED"
 
         candidate["research_only"] = False
         candidate["execution_allowed"] = True
