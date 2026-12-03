@@ -646,8 +646,9 @@ def build_order(signal, snapshot, risk_budget):
         
         target = number(target_text)
 
-        if strategy == "C" or (
-            strategy in ("A", "B")
+        
+        if (
+            strategy in ("A", "B", "C")
             and signal.get("market_space_mode") != "ADVISORY"
         ):
 
