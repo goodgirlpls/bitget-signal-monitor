@@ -60,7 +60,10 @@ MAX_LEVERAGE = 100
 # ABC RESEARCH SETTINGS
 # =========================
 
+
 ABC_RESEARCH_ONLY = False
+C_STRATEGY_ENABLED = False
+
 
 VOLUME_RATIO = 1.2
 
@@ -1508,11 +1511,21 @@ def analyze_abc_all(symbol, candles):
         zone
     )
 
-    c_setup = find_bos_setup(
-        candles,
-        indicators,
-        volume_ratio
-    )
+    
+    c_setup = None
+
+    if C_STRATEGY_ENABLED:
+
+        c_setup = find_bos_setup(
+            candles,
+            indicators,
+            volume_ratio
+        )
+
+    else:
+
+        print("STRATEGY C: DISABLED")
+
 
     results = []
 
