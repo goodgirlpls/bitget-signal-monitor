@@ -2196,7 +2196,7 @@ def analyze_orb(symbol):
 
     direction = setup["direction"]
 
-    reason = (
+
        
     if setup.get("variant") == "D2":
 
