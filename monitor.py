@@ -21,13 +21,16 @@ from risk import (
     build_risk_plan
 )
 
+
 from orb_strategy import (
     RETEST_TOLERANCE,
     previous_session_levels,
     opening_range,
     detect_setup,
+    detect_momentum_setup,
     build_orb_plan
 )
+
 
 from market_space import apply_market_filter
 
@@ -1933,11 +1936,73 @@ def analyze_orb(symbol):
 
         return None
 
-    setup = detect_setup(
+    
+    # D1: Original retest breakout
+
+    d1_setup = detect_setup(
         session_candles,
         orb_high,
         orb_low
     )
+
+    d1_setup["variant"] = "D1"
+
+    # D2: Quantitative momentum breakout
+
+    d2_setup = detect_momentum_setup(
+        candles=candles_1m,
+        orb_high=orb_high,
+        orb_low=orb_low,
+        range_end_ms=range_end_ms,
+        session_end_ms=session_end_ms
+    )
+
+    print("D1 STATUS:", d1_setup["status"])
+    print("D2 STATUS:", d2_setup["status"])
+
+    confirmed_setups = [
+        candidate
+        for candidate in (d1_setup, d2_setup)
+        if candidate["status"] == "CONFIRMED"
+        and orb_signal_is_fresh(
+            candidate["candle_time"]
+        )
+        and revalidate_orb_setup(
+            candidate,
+            candles_1m,
+            orb_high,
+            orb_low
+        )
+    ]
+
+    if confirmed_setups:
+
+        confirmed_setups.sort(
+            key=lambda candidate: (
+                candidate["candle_time"],
+                0 if candidate["variant"] == "D1" else 1
+            )
+        )
+
+        setup = confirmed_setups[0]
+
+        print(
+            "ORB SELECTED VARIANT:",
+            setup["variant"]
+        )
+
+    else:
+
+        setup = {
+            "status": (
+                f"D1: {d1_setup['status']} | "
+                f"D2: {d2_setup['status']}"
+            ),
+            "false_breakouts": d1_setup.get(
+                "false_breakouts", 0
+            )
+        }
+
 
     set_orb_status(
         symbol,
@@ -2137,10 +2202,48 @@ def analyze_orb(symbol):
         else "ORB向下突破反抽及价格行为确认"
     )
 
+   
     signal = {
         "version": VERSION,
         "symbol": symbol,
         "strategy": "D",
+
+        "variant": setup.get(
+            "variant", "D1"
+        ),
+
+        "breakout_score": setup.get(
+            "breakout_score"
+        ),
+
+        "breakout_strength": setup.get(
+            "breakout_strength"
+        ),
+
+        "directional_efficiency": setup.get(
+            "directional_efficiency"
+        ),
+
+        "standardized_momentum": setup.get(
+            "standardized_momentum"
+        ),
+
+        "breakout_atr": setup.get(
+            "breakout_atr"
+        ),
+
+        "baseline_sigma": setup.get(
+            "baseline_sigma"
+        ),
+
+        "confirmation_bars": setup.get(
+            "confirmation_bars"
+        ),
+
+        "body_ratio": setup.get(
+            "body_ratio"
+        ),
+
         "reason": reason,
         "direction": direction,
         "entry": plan["entry"],
