@@ -816,9 +816,27 @@ def build_order(signal, snapshot, risk_budget):
     if estimated_loss > risk_budget + 1e-8:
         raise RuntimeError("Risk budget exceeded")
 
+    
+    execution_identity = str(signal["signal_id"])
+
+    if strategy == "D":
+
+        breakout_time = signal.get("breakout_time")
+
+        if breakout_time is not None:
+
+            execution_identity = (
+                f"{symbol}:ORB:"
+                f"{direction}:"
+                f"{int(breakout_time)}"
+            )
+
     client_oid = "demo-" + hashlib.sha256(
-        str(signal["signal_id"]).encode("utf-8")
+        execution_identity.encode("utf-8")
     ).hexdigest()[:24]
+
+    print("EXECUTION IDENTITY:", execution_identity)
+
 
     return {
         "symbol": symbol,
@@ -875,6 +893,55 @@ def check_duplicate(order):
         r.get("clientOid") == order["client_oid"]
         for r in records
     )
+
+def validate_d2_distance(signal, price):
+
+    if (
+        signal.get("strategy") != "D"
+        or signal.get("variant") != "D2"
+    ):
+        return True
+
+    try:
+
+        price = number(price)
+        atr = number(signal["breakout_atr"])
+
+        if price <= 0 or atr <= 0:
+            return False
+
+        direction = signal["direction"]
+
+        if direction == "LONG":
+
+            distance = (
+                price - number(signal["orb_high"])
+            ) / atr
+
+        elif direction == "SHORT":
+
+            distance = (
+                number(signal["orb_low"]) - price
+            ) / atr
+
+        else:
+            return False
+
+        approved = 0 < distance <= 3.0
+
+        print("D2 ENTRY DISTANCE ATR:", round(distance, 4))
+        print("D2 DISTANCE APPROVED:", approved)
+
+        return approved
+
+    except Exception as error:
+
+        print("D2 DISTANCE CHECK FAILED:", str(error))
+
+        return False
+
+
+
 def revalidate_live_entry(order, signal):
 
     try:
@@ -917,6 +984,31 @@ def revalidate_live_entry(order, signal):
             int(time.time() * 1000)
             - int(ticker["ts"])
         )
+
+        executable_price = (
+            ask
+            if order["direction"] == "LONG"
+            else bid
+        )
+
+        if not validate_d2_distance(
+            signal,
+            executable_price
+        ):
+
+            print("D2 LIVE DISTANCE REJECTED")
+
+            return False
+
+        if not validate_d2_distance(
+            signal,
+            order["price"]
+        ):
+
+            print("D2 ORDER PRICE REJECTED")
+
+            return False
+
 
         atr = number(signal["market_atr"])
 
@@ -1468,8 +1560,53 @@ def execute_order(order, signal):
         state["positions"][position_key] = {
             "symbol": order["symbol"],
             "direction": order["direction"],
+            
             "strategy": order["strategy"],
+
+            "variant": (
+                signal.get("variant", "D1")
+                if order["strategy"] == "D"
+                else order["strategy"]
+            ),
+
+            "breakout_time": signal.get(
+                "breakout_time"
+            ),
+
+            "breakout_score": signal.get(
+                "breakout_score"
+            ),
+
+            "breakout_strength": signal.get(
+                "breakout_strength"
+            ),
+
+            "directional_efficiency": signal.get(
+                "directional_efficiency"
+            ),
+
+            "standardized_momentum": signal.get(
+                "standardized_momentum"
+            ),
+
+            "breakout_atr": signal.get(
+                "breakout_atr"
+            ),
+
+            "confirmation_bars": signal.get(
+                "confirmation_bars"
+            ),
+
+            "volume_ratio": signal.get(
+                "volume_ratio"
+            ),
+
+            "body_ratio": signal.get(
+                "body_ratio"
+            ),
+
             "management_mode": management_mode,
+
             "full_take_profit": is_ab_fixed,
             "fixed_rr": (
                 ABC_FIXED_RR[order["strategy"]]
@@ -2621,6 +2758,54 @@ def confirm_position_closed(record):
         )
 
     print("POSITION CLOSURE CONFIRMED:", symbol)
+    
+    if record.get("strategy") == "D":
+
+        initial_risk = number(
+            record["initial_risk"]
+        )
+
+        trade_result = {
+            "strategy": "D",
+            "variant": record.get("variant", "D1"),
+            "symbol": record["symbol"],
+            "direction": record["direction"],
+            "signal_id": record.get("signal_id"),
+            "entry_order_id": record.get("entry_order_id"),
+            "opened_at": record.get("opened_at"),
+            "closed_at": datetime.now(
+                timezone.utc
+            ).isoformat(),
+            "entry_price": record["entry_price"],
+            "initial_risk": initial_risk,
+            "net_profit": net_profit,
+            "net_r": (
+                net_profit / initial_risk
+                if initial_risk > 0
+                else None
+            ),
+            "result": (
+                "WIN"
+                if net_profit > 0
+                else "LOSS"
+                if net_profit < 0
+                else "BREAKEVEN"
+            ),
+            "breakout_score": record.get("breakout_score"),
+            "breakout_strength": record.get("breakout_strength"),
+            "directional_efficiency": record.get("directional_efficiency"),
+            "standardized_momentum": record.get("standardized_momentum"),
+            "confirmation_bars": record.get("confirmation_bars"),
+            "volume_ratio": record.get("volume_ratio"),
+            "body_ratio": record.get("body_ratio")
+        }
+
+        print(
+            "ORB_TRADE_RESULT:",
+            json.dumps(trade_result)
+        )
+
+
     print("CLOSED NET PROFIT:", net_profit)
 
     return net_profit
