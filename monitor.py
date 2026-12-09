@@ -2197,10 +2197,23 @@ def analyze_orb(symbol):
     direction = setup["direction"]
 
     reason = (
-        "ORB向上突破回踩及价格行为确认"
-        if direction == "LONG"
-        else "ORB向下突破反抽及价格行为确认"
-    )
+       
+    if setup.get("variant") == "D2":
+
+        reason = (
+            "ORB向上数学动量突破"
+            if direction == "LONG"
+            else "ORB向下数学动量突破"
+        )
+
+    else:
+
+        reason = (
+            "ORB向上突破回踩及价格行为确认"
+            if direction == "LONG"
+            else "ORB向下突破反抽及价格行为确认"
+        )
+
 
    
     signal = {
@@ -2651,7 +2664,7 @@ def format_signal(signal):
         f"📊 Bitget {strategy_name} "
         f"V{VERSION}\n\n"
         f"币种：{signal['symbol']}\n"
-        f"策略：{signal['strategy']}\n"
+               f"策略：{signal.get('variant', signal['strategy'])}\n"
         f"方向：{direction_text}\n"
         f"原因：{signal['reason']}\n"
         f"K线收盘：{candle_time}\n\n"
@@ -2811,6 +2824,21 @@ def format_signal(signal):
         "入场前必须重新检查价格与风险。"
     )
 
+    
+    if signal.get("variant") == "D2":
+
+        message += (
+            "\n===== D2数学突破模型 =====\n"
+            f"综合评分：{signal.get('breakout_score')}/100\n"
+            f"突破强度：{signal.get('breakout_strength')} ATR\n"
+            f"方向效率：{signal.get('directional_efficiency')}\n"
+            f"标准化动量：{signal.get('standardized_momentum')}\n"
+            f"确认K线数量：{signal.get('confirmation_bars')}\n"
+            "无需回踩确认\n"
+        )
+
+
+    
     return message
 
 
@@ -2952,14 +2980,17 @@ def main():
                     f"最近收盘价：{last['close']:.6f}\n\n"
                     "❌ 当前没有符合策略的候选信号。\n"
                     "继续等待。\n\n"
-                    "已检测：\n"
+                    
+                    "当前策略配置：\n"
                     "A. 六均线密集突破站稳\n"
                     "B. 密集突破后首次回踩20均线\n"
-                    "C. 20根K线结构突破\n"
-                    "D. 纽约开盘区间突破（ORB）\n\n"
-                    "ABC状态：研究模式\n"
-                    f"策略D状态：{get_orb_status(symbol)}"
-                )
+                    "C. 已暂停\n"
+                    "D1. ORB突破回踩确认\n"
+                    "D2. ORB数学动量突破\n\n"
+                    "D2评分门槛：60分\n"
+                    "D2确认窗口：2—5分钟\n"
+                    "D2无需回踩\n\n"
+                    f"ORB检测状态：{get_orb_status(symbol)}"
 
                 send_telegram(
                     symbol,
