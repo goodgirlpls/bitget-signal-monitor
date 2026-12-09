@@ -2980,7 +2980,6 @@ def main():
                     f"最近收盘价：{last['close']:.6f}\n\n"
                     "❌ 当前没有符合策略的候选信号。\n"
                     "继续等待。\n\n"
-                    
                     "当前策略配置：\n"
                     "A. 六均线密集突破站稳\n"
                     "B. 密集突破后首次回踩20均线\n"
@@ -2991,7 +2990,10 @@ def main():
                     "D2确认窗口：2—5分钟\n"
                     "D2无需回踩\n\n"
                     f"ORB检测状态：{get_orb_status(symbol)}"
+                )
 
+
+                
                 send_telegram(
                     symbol,
                     message
