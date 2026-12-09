@@ -1831,7 +1831,7 @@ def execute_order(order, signal):
 
             message = (
                 "Bitget Demo V3.3 ORB 开仓成功\n\n"
-                "策略：D - ORB\n"
+                                f"策略：{signal.get('variant', 'D1')}\n"
                 f"币种：{order['symbol']}\n"
                 f"方向：{order['direction']}\n"
                 f"实际成交价：{actual_price}\n"
@@ -1862,8 +1862,23 @@ def execute_order(order, signal):
 
         
         
+       
+        if signal.get("variant") == "D2":
+
+            message += (
+                "\n\n===== D2数学突破数据 =====\n"
+                f"综合评分：{signal.get('breakout_score')}/100\n"
+                f"突破强度：{signal.get('breakout_strength')} ATR\n"
+                f"方向效率：{signal.get('directional_efficiency')}\n"
+                f"标准化动量：{signal.get('standardized_momentum')}\n"
+                f"确认K线数量：{signal.get('confirmation_bars')}\n"
+                f"成交量倍率：{signal.get('volume_ratio')}\n"
+                "无需回踩确认"
+            )
+
         send_telegram(message)
         print("TRADE AND PROTECTION VERIFIED")
+
 
 
         return True
