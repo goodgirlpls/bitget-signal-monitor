@@ -1,0 +1,89 @@
+
+name: Historical Research and Backtest
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Historical research days"
+        required: true
+        default: "90"
+        type: choice
+        options:
+          - "7"
+          - "30"
+          - "90"
+          - "180"
+          - "365"
+
+      interval:
+        description: "Candle interval"
+        required: true
+        default: "5m"
+        type: choice
+        options:
+          - "5m"
+          - "1m"
+          - "both"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: historical-research
+  cancel-in-progress: false
+
+jobs:
+  download-history:
+    runs-on: ubuntu-latest
+
+    timeout-minutes: 180
+
+    steps:
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check Python syntax
+        run: |
+          python -m py_compile download_history.py
+
+      - name: Download historical market data
+        env:
+          HISTORY_DAYS: ${{ inputs.days }}
+          HISTORY_INTERVAL: ${{ inputs.interval }}
+        run: |
+          echo "PUBLIC MARKET DATA ONLY"
+          echo "NO TRADING ORDERS"
+
+          if [ "$HISTORY_INTERVAL" = "both" ]; then
+
+            python -u download_history.py \
+              --days "$HISTORY_DAYS" \
+              --intervals 5m 1m
+
+          else
+
+            python -u download_history.py \
+              --days "$HISTORY_DAYS" \
+              --intervals "$HISTORY_INTERVAL"
+
+          fi
+
+      - name: Display data validation report
+        run: |
+          cat data/manifest.json
+
+      - name: Upload historical datasets
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bitget-history-${{ inputs.days }}d-${{ inputs.interval }}
+          path: data/
+          retention-days: 30
+          if-no-files-found: warn
