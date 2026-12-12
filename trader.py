@@ -534,7 +534,7 @@ def check_candidate(signal, snapshot):
 
     return True, "Approved"
 
-def build_order(signal, snapshot, risk_budget):
+def build_order(signal, snapshot, risk_budget, live_price=None):
 
     symbol = signal["symbol"]
     direction = signal["direction"]
@@ -575,11 +575,17 @@ def build_order(signal, snapshot, risk_budget):
 
     required_rr = STRATEGY_MIN_RR[strategy]
 
+   
     price_text = round_step(
-        signal["entry"],
+        signal["entry"] if live_price is None else live_price,
         spec["price_step"],
-        upward=not is_long
+        upward=(
+            not is_long
+            if live_price is None
+            else is_long
+        )
     )
+
 
     stop_text = round_step(
         signal["stop"],
@@ -889,10 +895,58 @@ def check_duplicate(order):
     if len(records) >= 100:
         raise RuntimeError("History pagination required")
 
-    return any(
-        r.get("clientOid") == order["client_oid"]
-        for r in records
+    
+    base_oid = order["client_oid"]
+
+    retry_oid = "demo-" + hashlib.sha256(
+        (base_oid + ":retry1").encode("utf-8")
+    ).hexdigest()[:24]
+
+    if any(r.get("clientOid") == retry_oid for r in records):
+        return True
+
+    matches = [
+        r for r in records
+        if r.get("clientOid") == base_oid
+    ]
+
+    if not matches:
+        return False
+
+    if len(matches) != 1 or not matches[0].get("orderId"):
+        return True
+
+    detail = demo_get(
+        "/api/v2/mix/order/detail",
+        {
+            "symbol": order["symbol"],
+            "productType": PRODUCT_TYPE,
+            "orderId": str(matches[0]["orderId"])
+        }
     )
+
+    if not isinstance(detail, dict):
+        return True
+
+    if (
+        detail.get("clientOid") != base_oid
+        or str(detail.get("orderId")) != str(matches[0]["orderId"])
+        or detail.get("symbol") != order["symbol"]
+        or detail.get("tradeSide") != "open"
+        or detail.get("force") != "fok"
+        or detail.get("posSide") != order["direction"].lower()
+        or detail.get("state") not in ("cancelled", "canceled")
+        or detail.get("baseVolume") in (None, "")
+        or number(detail["baseVolume"]) != 0
+    ):
+        return True
+
+    order["client_oid"] = retry_oid
+
+    print("ZERO FILL RETRY: 1/1")
+
+    return False
+
 
 def validate_d2_distance(signal, price):
 
@@ -942,11 +996,59 @@ def validate_d2_distance(signal, price):
 
 
 
+def get_execution_atr(signal):
+
+    is_d2 = (
+        signal.get("strategy") == "D"
+        and signal.get("variant") == "D2"
+    )
+
+    atr = number(
+        signal["breakout_atr"]
+        if is_d2
+        else signal["market_atr"]
+    )
+
+    if atr <= 0:
+        raise RuntimeError("Invalid execution ATR")
+
+    print(
+        "EXECUTION ATR SOURCE:",
+        "D2 1m ATR" if is_d2 else "MARKET ATR"
+    )
+
+    print("EXECUTION ATR:", atr)
+
+    return atr
+
+
+
+
 def revalidate_live_entry(order, signal):
 
     try:
 
+        snapshot = account_snapshot()
+        eligible, reason = check_candidate(signal, snapshot)
+
+        if not eligible:
+            print("FRESH ACCOUNT REJECTED:", reason)
+            return False
+
+        loss, _ = daily_loss()
+        reserved = open_position_risk(snapshot)
+
+        budget = min(
+            MAX_RISK,
+            number(order["risk_budget"]),
+            MAX_DAILY_LOSS - loss - reserved
+        )
+
+        if budget <= 0:
+            return False
+
         params = urllib.parse.urlencode({
+
             "symbol": order["symbol"],
             "productType": PRODUCT_TYPE
         })
@@ -1010,7 +1112,7 @@ def revalidate_live_entry(order, signal):
             return False
 
 
-        atr = number(signal["market_atr"])
+        atr = get_execution_atr(signal)
 
         approved, reason = validate_entry(
             direction=order["direction"],
@@ -1031,10 +1133,81 @@ def revalidate_live_entry(order, signal):
         print("STOP:", order["stop"])
         print("ATR:", atr)
         print("QUOTE AGE MS:", quote_age)
+        
         print("APPROVED:", approved)
         print("REASON:", reason)
 
-        return approved
+        if not approved:
+            return False
+
+        rebuilt = build_order(
+            signal,
+            snapshot,
+            budget,
+            live_price=executable_price
+        )
+
+        new_price = number(rebuilt["price"])
+
+        if not validate_d2_distance(signal, new_price):
+            return False
+
+        limit_bid = min(bid, new_price)
+        limit_ask = max(ask, new_price)
+
+        age_now = (
+            int(time.time() * 1000)
+            - int(ticker["ts"])
+        )
+
+        approved, reason = validate_entry(
+            direction=order["direction"],
+            planned_entry=order["price"],
+            stop=rebuilt["stop"],
+            atr=atr,
+            bid=limit_bid,
+            ask=limit_ask,
+            quote_age_ms=age_now
+        )
+
+        if not approved:
+            print("DYNAMIC LIMIT REJECTED:", reason)
+            return False
+
+        if order["strategy"] == "D":
+
+            now_ny = datetime.now(
+                ZoneInfo("America/New_York")
+            )
+
+            minutes = now_ny.hour * 60 + now_ny.minute
+
+            if now_ny.weekday() >= 5 or not 575 <= minutes < 660:
+                return False
+
+            if order["direction"] == "LONG":
+
+                if new_price <= number(signal["orb_high"]):
+                    return False
+
+            elif new_price >= number(signal["orb_low"]):
+                return False
+
+        if not entry_time_allowed():
+            return False
+
+        rebuilt["client_oid"] = order["client_oid"]
+
+        print("ORIGINAL ENTRY:", order["price"])
+        print("DYNAMIC LIMIT:", rebuilt["price"])
+        print("RECALCULATED SIZE:", rebuilt["size"])
+        print("RECALCULATED RISK:", rebuilt["estimated_loss"])
+        print("RECALCULATED RR:", rebuilt["net_rr"])
+
+        order.update(rebuilt)
+
+        return True
+
 
     except Exception as error:
 
@@ -1343,8 +1516,18 @@ def execute_order(order, signal):
 
         if state in ("cancelled", "canceled"):
 
-            if number(detail.get("baseVolume") or 0) > 0:
-                raise RuntimeError("Unexpected partial fill")
+            
+            if (
+                detail.get("clientOid") != order["client_oid"]
+                or str(detail.get("orderId")) != str(order_id)
+                or detail.get("symbol") != order["symbol"]
+                or detail.get("baseVolume") in (None, "")
+                or number(detail["baseVolume"]) != 0
+            ):
+                raise RuntimeError(
+                    "Cancelled order not confirmed zero fill"
+                )
+
 
             send_telegram(
                 "Bitget Demo 未成交\n\n"
@@ -1352,7 +1535,7 @@ def execute_order(order, signal):
                 f"数量：{order['size']} {order['coin']}\n"
                 f"限价：{order['price']}\n"
                 "原因：FOK限价单已取消。\n"
-                "不追价，本轮结束。"
+                "本轮结束。仅在后续检测仍有效时允许一次零成交重试。"
             )
 
             return False
@@ -1413,7 +1596,10 @@ def execute_order(order, signal):
 
         if not valid_prices:
             raise RuntimeError("Unexpected fill price")
-
+        if not validate_d2_distance(signal, actual_price):
+            raise RuntimeError(
+                "D2 actual fill outside allowed distance"
+            )
         fill_approved, fill_reason = validate_fill(
             direction=order["direction"],
             planned_entry=limit_price,
@@ -1425,7 +1611,7 @@ def execute_order(order, signal):
                 MAX_RISK,
                 number(order["risk_budget"])
             ),
-            atr=signal["market_atr"],
+            atr=get_execution_atr(signal),
             required_rr=STRATEGY_MIN_RR[
                 order["strategy"]
             ]
