@@ -1,9 +1,10 @@
+
 name: Bitget Demo Trader
 
 on:
   schedule:
     - cron: "7,22,37,52 * * * *"
-    - cron: "30 13,14 * * 1-5"
+    - cron: "10,25 13,14 * * 1-5"
 
   workflow_dispatch:
     inputs:
@@ -28,7 +29,7 @@ concurrency:
 jobs:
   trader:
     runs-on: ubuntu-latest
-    timeout-minutes: 110
+    timeout-minutes: 130
 
     steps:
       - name: Checkout
@@ -60,6 +61,12 @@ jobs:
           ny = ZoneInfo("America/New_York")
           berlin = ZoneInfo("Europe/Berlin")
 
+          PRE_OPEN_MINUTE = 550
+          ORB_OPEN_MINUTE = 570
+          ORB_END_MINUTE = 660
+
+          SCAN_INTERVAL = 30
+
           def run_trader():
               subprocess.run(
                   ["python", "-u", "trader.py"],
@@ -83,8 +90,6 @@ jobs:
 
               new_sha = save_state(state, sha)
 
-              print("STATE WRITE PASSED")
-
               confirmed_state, confirmed_sha = load_state()
 
               if confirmed_sha != new_sha:
@@ -97,18 +102,33 @@ jobs:
               print("ALL STATE STORAGE TESTS PASSED")
               print("NO ORDERS WERE PLACED")
 
-          def in_orb_session():
+          def in_monitoring_window():
               now = datetime.now(ny)
               minutes = now.hour * 60 + now.minute
 
               return (
                   now.weekday() < 5
-                  and 570 <= minutes < 660
+                  and PRE_OPEN_MINUTE <= minutes < ORB_END_MINUTE
               )
+
+          def market_phase():
+              now = datetime.now(ny)
+              minutes = now.hour * 60 + now.minute
+
+              if minutes < ORB_OPEN_MINUTE:
+                  return "PRE-OPEN MONITORING"
+
+              if minutes < ORB_OPEN_MINUTE + 5:
+                  return "BUILDING OPENING RANGE"
+
+              if minutes < ORB_END_MINUTE:
+                  return "ORB ACTIVE"
+
+              return "SESSION CLOSED"
 
           mode = os.environ.get("TRADER_MODE")
 
-          print("===== TRADER SCHEDULER V3.2 =====")
+          print("===== TRADER SCHEDULER V3.3 =====")
           print("TRADER MODE:", mode)
           print("NEW YORK:", datetime.now(ny).isoformat())
           print("GERMANY:", datetime.now(berlin).isoformat())
@@ -119,19 +139,23 @@ jobs:
           elif mode != "auto_trade":
               run_trader()
 
-          elif in_orb_session():
-              print("===== ORB SESSION ACTIVE =====")
-              print("ORB WINDOW: 09:30 - 11:00 ET")
-              print("SCAN INTERVAL: 60 SECONDS")
+          elif in_monitoring_window():
+
+              print("===== CONTINUOUS MONITORING ACTIVE =====")
+              print("MONITORING WINDOW: 09:10 - 11:00 ET")
+              print("ORB ENTRY WINDOW: 09:35 - 11:00 ET")
+              print("SCAN INTERVAL:", SCAN_INTERVAL)
 
               scan_count = 0
 
-              while in_orb_session():
+              while in_monitoring_window():
+
                   started = time.monotonic()
                   scan_count += 1
 
                   print("")
-                  print(f"===== ORB SCAN #{scan_count} =====")
+                  print(f"===== MARKET SCAN #{scan_count} =====")
+                  print("PHASE:", market_phase())
 
                   print(
                       "NEW YORK:",
@@ -152,16 +176,19 @@ jobs:
                       flush=True
                   )
 
-                  if elapsed >= 60:
+                  if elapsed >= SCAN_INTERVAL:
                       print(
-                          "WARNING: Scan exceeded 60 seconds",
+                          "WARNING: SCAN EXCEEDED TARGET INTERVAL",
                           flush=True
                       )
 
-                  if not in_orb_session():
+                  if not in_monitoring_window():
                       break
 
-                  sleep_seconds = max(1, 60 - elapsed)
+                  sleep_seconds = max(
+                      1,
+                      SCAN_INTERVAL - elapsed
+                  )
 
                   print(
                       f"NEXT SCAN IN: {sleep_seconds:.2f}s",
@@ -170,8 +197,8 @@ jobs:
 
                   time.sleep(sleep_seconds)
 
-              print("===== ORB SESSION FINISHED =====")
-              print("TOTAL ORB SCANS:", scan_count)
+              print("===== MONITORING SESSION FINISHED =====")
+              print("TOTAL SCANS:", scan_count)
 
           else:
               print("NORMAL TRADING SESSION")
