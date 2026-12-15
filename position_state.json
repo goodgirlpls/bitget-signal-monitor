@@ -47,7 +47,7 @@
             ]
         }
     },
-    "execution_blocked": false,
-    "block_reason": null,
+    "execution_blocked": true,
+    "block_reason": "ETHUSDT | demo-4471673faf29f258bef7caf4 | RuntimeError: Order status unresolved. Manual review required. No automatic retry.",
     "last_storage_test": "2026-12-02T00:15:40.582240+00:00"
 }
