@@ -185,6 +185,60 @@ def get_symbol_account(symbol):
         }
     )
 
+def ensure_100x_leverage(symbol):
+
+    account = get_symbol_account(symbol)
+
+    if account.get("posMode") != "hedge_mode":
+        raise RuntimeError("Unexpected position mode")
+
+    if account.get("marginMode") != "crossed":
+        raise RuntimeError("Unexpected margin mode")
+
+    leverage = positive_number(
+        account["crossedMarginLeverage"]
+    )
+
+    if leverage == 100:
+        return account
+
+    if get_live_positions(symbol):
+        raise RuntimeError(
+            "Cannot change leverage with existing position"
+        )
+
+    print("SETTING LEVERAGE:", symbol, "100x")
+
+    demo_post(
+        "/api/v2/mix/account/set-leverage",
+        {
+            "symbol": symbol,
+            "productType": PRODUCT_TYPE,
+            "marginCoin": MARGIN_COIN,
+            "leverage": "100"
+        }
+    )
+
+    updated = get_symbol_account(symbol)
+
+    if positive_number(
+        updated["crossedMarginLeverage"]
+    ) != 100:
+        raise RuntimeError(
+            "100x leverage verification failed"
+        )
+
+    if updated.get("marginMode") != "crossed":
+        raise RuntimeError("Unexpected margin mode")
+
+    if updated.get("posMode") != "hedge_mode":
+        raise RuntimeError("Unexpected position mode")
+
+    print("LEVERAGE VERIFIED:", symbol, "100x")
+
+    return updated
+
+
 
 def get_history_positions(start_time, end_time):
 
@@ -247,9 +301,8 @@ def place_order(
         account["crossedMarginLeverage"]
     )
 
-    if not 1 <= leverage <= MAX_LEVERAGE:
-        raise RuntimeError("Leverage exceeds limit")
-
+    if leverage != 100:
+    raise RuntimeError("Actual leverage must be 100x")
     side = "buy" if direction == "LONG" else "sell"
 
     body = {
