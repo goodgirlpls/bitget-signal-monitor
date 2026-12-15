@@ -805,7 +805,7 @@ def build_order(signal, snapshot, risk_budget, live_price=None):
 
  spec = CONTRACTS[symbol]
 
-if not (
+ if not (
     number(spec["min_leverage"])
     <= 100
     <= min(
