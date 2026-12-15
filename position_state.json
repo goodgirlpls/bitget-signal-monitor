@@ -37,8 +37,14 @@
             "breakeven_activated": false,
             "trail_start_price": 44031.07451803016,
             "trailing_activated": false,
-            "status": "TP1_PENDING",
-            "opened_at": "2026-12-15T15:32:44.264733+00:00"
+            "status": "ACTIVE",
+            "opened_at": "2026-12-15T15:32:44.264733+00:00",
+            "stop_order_ids": [
+                "1516756119984508928"
+            ],
+            "target_order_ids": [
+                "1516756145795526656"
+            ]
         }
     },
     "execution_blocked": false,
