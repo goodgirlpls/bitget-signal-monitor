@@ -41,6 +41,7 @@ from risk import (
     calculate_target
 )
 from execution import (
+    ensure_100x_leverage,
     demo_get,
     get_symbol_account,
     get_history_positions,
@@ -534,6 +535,265 @@ def check_candidate(signal, snapshot):
 
     return True, "Approved"
 
+# ==========================================
+# MA STRATEGY AB V4.0 EXIT PLAN
+# ==========================================
+
+from decimal import Decimal, ROUND_DOWN
+
+AB_TP1_R = 1.0
+AB_TP2_R = 2.0
+
+AB_TP1_RATIO = 0.30
+AB_TP2_RATIO = 0.50
+AB_RUNNER_RATIO = 0.20
+
+AB_TRAIL_START_R = 3.0
+AB_MAX_HOLD_HOURS = 12
+
+
+def ab_round_quantity(quantity, step):
+
+    quantity = Decimal(str(quantity))
+    step = Decimal(str(step))
+
+    return (
+        (quantity / step).to_integral_value(
+            rounding=ROUND_DOWN
+        ) * step
+    )
+
+
+def ab_target_for_net_rr(
+    entry,
+    stop,
+    direction,
+    required_rr
+):
+
+    entry = float(entry)
+    stop = float(stop)
+
+    if direction not in ("LONG", "SHORT"):
+        raise ValueError("Invalid AB direction")
+
+    if entry <= 0 or stop <= 0:
+        raise ValueError("Invalid AB prices")
+
+    if direction == "LONG" and stop >= entry:
+        raise ValueError("Invalid LONG stop")
+
+    if direction == "SHORT" and stop <= entry:
+        raise ValueError("Invalid SHORT stop")
+
+    distance = abs(entry - stop)
+
+    low = 0.0
+    high = distance
+
+    def target_at(offset):
+
+        return (
+            entry + offset
+            if direction == "LONG"
+            else entry - offset
+        )
+
+    for _ in range(60):
+
+        target = target_at(high)
+
+        if target <= 0:
+            raise ValueError(
+                "Invalid AB target price"
+            )
+
+        rr = calculate_rr(
+            entry,
+            stop,
+            target,
+            direction
+        )
+
+        if rr >= required_rr:
+            break
+
+        high *= 2
+
+        if direction == "SHORT":
+
+            high = min(
+                high,
+                entry * 0.999999
+            )
+
+    else:
+
+        raise ValueError(
+            "Cannot calculate AB target"
+        )
+
+    for _ in range(60):
+
+        middle = (low + high) / 2
+
+        target = target_at(middle)
+
+        rr = calculate_rr(
+            entry,
+            stop,
+            target,
+            direction
+        )
+
+        if rr >= required_rr:
+            high = middle
+
+        else:
+            low = middle
+
+    return target_at(high)
+
+
+def build_ab_exit_plan(
+    symbol,
+    direction,
+    entry,
+    stop,
+    actual_size
+):
+
+    spec = CONTRACTS[symbol]
+
+    size = Decimal(str(actual_size))
+
+    step = Decimal(
+        str(spec["size_step"])
+    )
+
+    min_size = Decimal(
+        str(spec["min_size"])
+    )
+
+    min_notional = Decimal(
+        str(spec["min_notional"])
+    )
+
+    tp1_size = ab_round_quantity(
+        size * Decimal("0.30"),
+        step
+    )
+
+    tp2_size = ab_round_quantity(
+        size * Decimal("0.50"),
+        step
+    )
+
+    runner_size = (
+        size - tp1_size - tp2_size
+    )
+
+    tp1 = ab_target_for_net_rr(
+        entry,
+        stop,
+        direction,
+        AB_TP1_R
+    )
+
+    tp2 = ab_target_for_net_rr(
+        entry,
+        stop,
+        direction,
+        AB_TP2_R
+    )
+
+    trail_start = ab_target_for_net_rr(
+        entry,
+        stop,
+        direction,
+        AB_TRAIL_START_R
+    )
+
+    breakeven = ab_target_for_net_rr(
+        entry,
+        stop,
+        direction,
+        0.0
+    )
+
+    tp1_price = round_step(
+        tp1,
+        spec["price_step"],
+        upward=direction == "LONG"
+    )
+
+    tp2_price = round_step(
+        tp2,
+        spec["price_step"],
+        upward=direction == "LONG"
+    )
+
+    for qty, price in (
+        (tp1_size, tp1_price),
+        (tp2_size, tp2_price),
+        (runner_size, entry)
+    ):
+
+        if qty < min_size:
+
+            raise ValueError(
+                "AB split size below minimum"
+            )
+
+        if qty % step != 0:
+
+            raise ValueError(
+                "AB invalid quantity step"
+            )
+
+        notional = (
+            qty * Decimal(str(price))
+        )
+
+        if notional < min_notional:
+
+            raise ValueError(
+                "AB split notional below minimum"
+            )
+
+    return {
+
+        "management_mode": "AB_PARTIAL_V40",
+
+        "initial_size": float(size),
+
+        "remaining_size": float(size),
+
+        "initial_stop": float(stop),
+
+        "current_stop": float(stop),
+
+        "tp1_price": float(tp1_price),
+        "tp1_size": float(tp1_size),
+        "tp1_completed": False,
+        "tp1_order_id": None,
+
+        "tp2_price": float(tp2_price),
+        "tp2_size": float(tp2_size),
+        "tp2_completed": False,
+        "tp2_order_id": None,
+
+        "runner_size": float(runner_size),
+
+        "breakeven_price": breakeven,
+        "breakeven_activated": False,
+
+        "trail_start_price": trail_start,
+        "trailing_activated": False,
+
+        "status": "TP1_PENDING"
+    }
+
 def build_order(signal, snapshot, risk_budget, live_price=None):
 
     symbol = signal["symbol"]
@@ -543,8 +803,21 @@ def build_order(signal, snapshot, risk_budget, live_price=None):
     if direction not in ("LONG", "SHORT"):
         raise RuntimeError("Invalid direction")
 
-    spec = CONTRACTS[symbol]
-    account = get_symbol_account(symbol)
+ spec = CONTRACTS[symbol]
+
+if not (
+    number(spec["min_leverage"])
+    <= 100
+    <= min(
+        MAX_LEVERAGE,
+        number(spec["max_leverage"])
+    )
+):
+    raise RuntimeError(
+        f"{symbol} does not support 100x leverage"
+    )
+
+account = ensure_100x_leverage(symbol)
 
     if account.get("posMode") != "hedge_mode":
         raise RuntimeError("Unexpected position mode")
